@@ -1,0 +1,2449 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>钢琴五线谱练习器</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: #f8f6f1;
+      color: #1e293b;
+    }
+
+    /* 自定义滑块样式 */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: #cbd5e1;
+      height: 7px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: #1d4ed8;
+      border: 3px solid #ffffff;
+      box-shadow: 0 2px 5px rgba(15, 23, 42, 0.25);
+      cursor: pointer;
+      transition: transform 0.15s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.1);
+    }
+
+    /* 五线谱音符交互 */
+    .note-group {
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: opacity 0.1s ease;
+    }
+    .note-group:hover .note-head {
+      fill: #2563eb !important;
+      stroke: #2563eb !important;
+    }
+    .note-group.active-rh .note-head {
+      fill: #ea580c !important;
+      stroke: #ea580c !important;
+    }
+    .note-group.active-rh .note-stem,
+    .note-group.active-rh .ledger-line,
+    .note-group.active-rh .note-accidental {
+      stroke: #ea580c !important;
+      fill: #ea580c !important;
+    }
+    .note-group.active-lh .note-head {
+      fill: #0284c7 !important;
+      stroke: #0284c7 !important;
+    }
+    .note-group.active-lh .note-stem,
+    .note-group.active-lh .ledger-line,
+    .note-group.active-lh .note-accidental {
+      stroke: #0284c7 !important;
+      fill: #0284c7 !important;
+    }
+
+    /* 麦克风跟谱游标：当前期待弹奏的音符（绿色脉冲提示） */
+    .note-group.cursor-target .note-head {
+      fill: #10b981 !important;
+      stroke: #047857 !important;
+      stroke-width: 2.6 !important;
+    }
+    .note-group.cursor-target .note-stem,
+    .note-group.cursor-target .ledger-line,
+    .note-group.cursor-target .note-accidental {
+      stroke: #059669 !important;
+      fill: #059669 !important;
+    }
+
+    @keyframes cursorPulse {
+      0%, 100% { opacity: 0.95; }
+      50% { opacity: 0.45; }
+    }
+    .follow-cursor-beam {
+      animation: cursorPulse 1.2s ease-in-out infinite;
+      pointer-events: none;
+    }
+    .note-group.cursor-target .note-stem,
+    .note-group.cursor-target .ledger-line,
+    .note-group.cursor-target .note-accidental {
+      stroke: #059669 !important;
+      fill: #059669 !important;
+    }
+
+    /* 麦克风跟谱：刚刚弹对确认的音符（翠绿高亮） */
+    .note-group.mic-matched .note-head {
+      fill: #16a34a !important;
+      stroke: #15803d !important;
+    }
+    .note-group.mic-matched .note-stem,
+    .note-group.mic-matched .ledger-line,
+    .note-group.mic-matched .note-accidental {
+      stroke: #16a34a !important;
+      fill: #16a34a !important;
+    }
+
+    /* 小节点击热区样式 */
+    .measure-bg {
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: fill 0.15s ease;
+    }
+    .measure-bg:hover {
+      fill: rgba(37, 99, 235, 0.04);
+    }
+    .measure-bg.in-loop {
+      fill: rgba(245, 158, 11, 0.06);
+    }
+    .measure-bg.active-measure {
+      fill: rgba(37, 99, 235, 0.09);
+    }
+
+    /* 平板触控优化：防止连击音符或按钮时误触发双击缩放 */
+    button,
+    select,
+    input[type="checkbox"],
+    .piano-key {
+      touch-action: manipulation;
+    }
+
+    .sheet-scroll-container {
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior-x: contain;
+    }
+
+    /* 打印模式优化：隐藏控制按钮，仅打印干净的五线谱 */
+    @media print {
+      body {
+        background: #ffffff !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .print-container {
+        box-shadow: none !important;
+        border: none !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      .staff-row-card {
+        break-inside: avoid;
+        border: none !important;
+        box-shadow: none !important;
+        background: transparent !important;
+        margin-bottom: 12px !important;
+        padding: 0 !important;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- 顶部标题栏 -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm no-print">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-2xl bg-slate-800 text-amber-400 flex items-center justify-center shadow-md shrink-0">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3" />
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">钢琴五线谱练习器</h1>
+            <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">车尔尼599 / 拜厄进阶</span>
+          </div>
+          <p class="text-xs text-slate-500">24小节完整乐段 · 点击音符/和弦单独试听 · 点击任意小节定位起播</p>
+        </div>
+      </div>
+
+      <!-- 曲目选择标签 -->
+      <div class="flex flex-wrap items-center gap-1.5" id="songSelector">
+        <!-- 由 JS 动态渲染当前曲目标签 -->
+      </div>
+    </div>
+  </header>
+
+  <!-- 主体内容区 -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-4">
+
+    <!-- 练琴控制台卡片 -->
+    <section class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 no-print space-y-3.5">
+      <!-- 平板大触控快捷操作栏（48px-56px 触控高度，适合横竖屏单手/双手点按） -->
+      <div class="bg-slate-900 text-white rounded-2xl p-2.5 sm:p-3 shadow-inner">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2 px-1">
+          <div class="flex items-center gap-2 text-xs text-slate-300">
+            <span class="px-2 py-0.5 rounded-md bg-amber-400/20 text-amber-300 font-semibold">平板快捷键</span>
+            <span>支持触控大按钮 &amp; 键盘套快捷键</span>
+          </div>
+          <div class="hidden md:flex items-center gap-2 text-[11px] text-slate-400">
+            <span><kbd class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700">Space</kbd> 播放/暂停</span>
+            <span><kbd class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700">S / Esc</kbd> 停止回起点</span>
+            <span><kbd class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700">← / →</kbd> 上/下小节</span>
+            <span><kbd class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700">L</kbd> 循环</span>
+            <span><kbd class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700">M</kbd> 节拍器</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+          <button id="padPlayPause" type="button" class="min-h-[50px] px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow transition">
+            <span>▶/❚❚</span>
+            <span id="padPlayPauseLabel">播放/暂停</span>
+          </button>
+
+          <button id="padStopReset" type="button" class="min-h-[50px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-100 font-semibold text-sm flex items-center justify-center gap-1.5 border border-slate-700 transition">
+            <span>⏹</span>
+            <span>停止回起点</span>
+          </button>
+
+          <button id="padPrevMeasure" type="button" class="min-h-[50px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-100 font-semibold text-sm flex items-center justify-center gap-1.5 border border-slate-700 transition">
+            <span>⏮</span>
+            <span>上一小节</span>
+          </button>
+
+          <button id="padNextMeasure" type="button" class="min-h-[50px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-100 font-semibold text-sm flex items-center justify-center gap-1.5 border border-slate-700 transition">
+            <span>⏭</span>
+            <span>下一小节</span>
+          </button>
+
+          <button id="padTempoMinus" type="button" class="min-h-[50px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-amber-300 font-bold text-sm flex items-center justify-center gap-1 border border-slate-700 transition">
+            <span>-5 BPM</span>
+          </button>
+
+          <button id="padTempoPlus" type="button" class="min-h-[50px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-amber-300 font-bold text-sm flex items-center justify-center gap-1 border border-slate-700 transition">
+            <span>+5 BPM</span>
+          </button>
+
+          <button id="padTapTempo" type="button" class="min-h-[50px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-emerald-300 font-semibold text-sm flex items-center justify-center gap-1 border border-slate-700 transition">
+            <span>Tap 测速</span>
+          </button>
+
+          <button id="padQuickLoop" type="button" class="min-h-[50px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-100 font-semibold text-sm flex items-center justify-center gap-1 border border-slate-700 transition">
+            <span>🔁</span>
+            <span id="padQuickLoopLabel">循环: 关</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 第一行：播放、分手模式、速度与节拍器 -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        
+        <!-- 播放与停止 -->
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btnPlay" class="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 active:scale-95 text-white font-semibold text-sm sm:text-base flex items-center gap-2 shadow-sm transition">
+            <svg id="iconPlay" class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z"/></svg>
+            <span id="btnPlayText">开始播放</span>
+          </button>
+
+          <button id="btnStop" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 font-medium text-sm flex items-center gap-1.5 transition">
+            <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M5 4a1 1 0 00-1 1v10a1 1 0 001 1h10a1 1 0 001-1V5a1 1 0 00-1-1H5z" clip-rule="evenodd"/></svg>
+            <span>归零</span>
+          </button>
+
+          <!-- 分手练习切换 -->
+          <div class="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+            <button data-hand="both" class="hand-btn px-2.5 py-1 rounded-lg text-xs sm:text-sm font-semibold bg-white text-blue-700 shadow-sm transition">双手合奏</button>
+            <button data-hand="rh" class="hand-btn px-2.5 py-1 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-900 transition">仅右手</button>
+            <button data-hand="lh" class="hand-btn px-2.5 py-1 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-900 transition">仅左手</button>
+          </div>
+
+          <!-- 🎤 麦克风实时跟谱开关与音量门限 -->
+          <div class="flex flex-wrap items-center gap-2 bg-emerald-50/90 border border-emerald-200 px-2.5 py-1.5 rounded-xl">
+            <button id="btnMicFollow" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-semibold text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition">
+              <span>🎤</span>
+              <span id="btnMicFollowText">麦克风跟谱: 关</span>
+            </button>
+            <button id="btnResetCursor" type="button" title="将跟谱游标重置回第1小节" class="px-2 py-1.5 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-semibold transition">
+              重置游标
+            </button>
+            <div class="flex items-center gap-1.5 text-xs text-emerald-900">
+              <span class="font-medium">门限:</span>
+              <input type="range" id="micGateSlider" min="1" max="15" value="3" class="w-16 sm:w-20" />
+              <span id="micGateValue" class="font-bold w-8">3%</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 速度与节拍器控制 -->
+        <div class="flex flex-wrap items-center gap-3">
+          <div class="flex items-center gap-2.5 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
+            <span class="text-xs sm:text-sm font-medium text-slate-600">速度:</span>
+            <input type="range" id="tempoSlider" min="40" max="130" value="96" class="w-24 sm:w-32" />
+            <span id="tempoValue" class="text-xs sm:text-sm font-bold text-blue-700 w-16 text-right">96 BPM</span>
+          </div>
+
+          <!-- 节拍器开关与视觉拍点 -->
+          <div class="flex items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input type="checkbox" id="toggleMetronome" class="w-4 h-4 rounded text-blue-600 focus:ring-blue-500">
+              <span class="text-xs sm:text-sm font-medium text-slate-700">节拍器</span>
+            </label>
+            <div id="beatDots" class="flex items-center gap-1 ml-1">
+              <span class="beat-dot w-2.5 h-2.5 rounded-full bg-slate-300 transition-colors"></span>
+              <span class="beat-dot w-2.5 h-2.5 rounded-full bg-slate-300 transition-colors"></span>
+              <span class="beat-dot w-2.5 h-2.5 rounded-full bg-slate-300 transition-colors"></span>
+              <span class="beat-dot w-2.5 h-2.5 rounded-full bg-slate-300 transition-colors"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 第二行：A-B 区间循环、起始小节选择、五线谱辅助开关 -->
+      <div class="pt-3 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <!-- 分段与 A-B 循环控制 -->
+        <div class="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
+          <div class="flex items-center gap-1.5 bg-amber-50/80 border border-amber-200 px-2.5 py-1.5 rounded-xl">
+            <span class="font-semibold text-amber-900">起播小节:</span>
+            <select id="startMeasureSelect" class="bg-white border border-amber-300 rounded-lg px-2 py-0.5 text-slate-800 font-semibold focus:outline-none">
+              <!-- 动态填充 1..24 -->
+            </select>
+          </div>
+
+          <div class="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-xl">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input type="checkbox" id="toggleLoop" class="w-4 h-4 rounded text-amber-600 focus:ring-amber-500">
+              <span class="font-semibold text-slate-700">A-B 区间循环:</span>
+            </label>
+            <span class="text-slate-500">第</span>
+            <select id="loopStartSelect" class="bg-white border border-slate-300 rounded-lg px-1.5 py-0.5 text-slate-800 font-semibold"></select>
+            <span class="text-slate-500">至</span>
+            <select id="loopEndSelect" class="bg-white border border-slate-300 rounded-lg px-1.5 py-0.5 text-slate-800 font-semibold"></select>
+            <span class="text-slate-500">小节</span>
+          </div>
+        </div>
+
+        <!-- 识谱辅助开关与打印 -->
+        <div class="flex flex-wrap items-center gap-3 text-xs sm:text-sm">
+          <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+            <input type="checkbox" id="toggleNoteNames" checked class="w-4 h-4 rounded text-blue-600">
+            <span class="text-slate-700 font-medium">音名(C4)</span>
+          </label>
+
+          <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+            <input type="checkbox" id="toggleFingering" checked class="w-4 h-4 rounded text-blue-600">
+            <span class="text-slate-700 font-medium">指法(1-5)</span>
+          </label>
+
+          <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+            <input type="checkbox" id="toggleAutoScroll" checked class="w-4 h-4 rounded text-blue-600">
+      <!-- 第三行：实时音符/和弦详情反馈条（含麦克风实时收音指示条） -->
+      <div id="liveNoteDisplay" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-100 text-xs sm:text-sm font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div class="flex items-center gap-2 truncate">
+          <span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+          <span id="liveNoteText" class="truncate">准备就绪：点击谱面任意音符试听，或开启【🎤 麦克风跟谱】在真琴上弹奏自动推进</span>
+        </div>
+        <div class="flex items-center gap-2.5 shrink-0">
+          <!-- 麦克风实时音高与电平指示 -->
+          <div id="micStatusBox" class="hidden items-center gap-2 px-2.5 py-0.5 rounded-lg bg-slate-900 border border-emerald-500/40 text-xs">
+            <span class="text-emerald-300 font-semibold">听到音高:</span>
+            <span id="micDetectedPitch" class="font-mono font-bold text-emerald-400 w-10 text-center">--</span>
+            <div class="w-14 h-2 bg-slate-700 rounded-full overflow-hidden">
+              <div id="micVolumeBar" class="h-full bg-emerald-400 transition-all duration-75" style="width: 0%"></div>
+            </div>
+          </div>
+          <span id="liveMeasureBadge" class="text-xs px-2 py-0.5 rounded bg-slate-700 text-amber-300 shrink-0">第 1 / 24 小节</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 曲谱展示主区域 -->
+    <section class="bg-white rounded-2xl p-4 sm:p-8 shadow-sm border border-slate-200 print-container">
+      <!-- 曲目标题与练琴指导 -->
+      <div class="text-center mb-6 border-b border-slate-100 pb-5">
+        <h2 id="sheetTitle" class="text-2xl sm:text-3xl font-bold text-slate-900 mb-1">《梦中的婚礼》</h2>
+        <div class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs sm:text-sm text-slate-500 mb-3">
+          <span id="sheetSubtitle">经典主旋律完整乐段 · a小调 / C大调 · 4/4拍 · 共24小节</span>
+          <span>|</span>
+          <span id="sheetComposer">保罗·塞内维尔 & 奥利维埃·图森</span>
+        </div>
+        <div id="practiceTip" class="inline-block bg-slate-50 text-slate-700 text-xs sm:text-sm px-4 py-2 rounded-xl border border-slate-200 max-w-3xl text-left sm:text-center">
+          💡 练习提示：左手采用平稳的八分音符分解和弦（1-5-8-5指型），右手注意八分音符的连贯性与跨度换指。
+        </div>
+      </div>
+
+      <!-- 大谱表五线谱 SVG 容器（8行 × 每行3小节 = 24小节） -->
+      <div id="sheetMusicContainer" class="space-y-5 sheet-scroll-container">
+        <!-- 由 JS 动态渲染高清 SVG 五线谱 -->
+      </div>
+
+      <!-- 底部图例说明 -->
+      <div class="mt-6 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 no-print">
+        <div class="flex flex-wrap items-center gap-4">
+          <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-orange-600 inline-block"></span> 右手高亮（示范播放）</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-sky-600 inline-block"></span> 左手高亮（示范播放）</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-emerald-500 inline-block"></span> 麦克风跟谱游标（待弹/已弹对）</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-100 border border-amber-300 inline-block"></span> A-B 循环区间</span>
+        </div>
+        <div>提示：点击任意小节背景可直接跳至该小节开头播放或定位跟谱游标</div>
+      </div>
+    </section>
+
+    <!-- 底部交互式迷你钢琴键盘（C3 – C6 三个完整八度，覆盖高音谱表高音区） -->
+    <section class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 no-print sticky bottom-2 z-20">
+      <div class="flex items-center justify-between mb-2">
+        <div class="flex items-center gap-2">
+          <span class="text-xs sm:text-sm font-bold text-slate-800">🎹 钢琴键位实时对照（C3 – C6 三个八度）</span>
+          <span class="text-xs text-slate-500 hidden md:inline">橙色 = 右手琴键 · 蓝色 = 左手琴键 · 点击任意黑白键可直接试音</span>
+        </div>
+        <span class="text-xs font-semibold px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-800">中央 C = C4</span>
+      </div>
+      
+      <div class="overflow-x-auto pb-1">
+        <div id="pianoKeyboard" class="relative h-32 min-w-[780px] select-none mx-auto max-w-6xl">
+          <!-- 由 JS 生成 22 个白键和 15 个黑键 -->
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    /**
+     * ============================================================================
+     * 1. 音高与音乐理论基础工具 (Pitch & Music Theory Utilities)
+     * ============================================================================
+     */
+    const NOTE_NAMES_MAP = {
+      'C': { solfege: 'Do', cn: '1' },
+      'D': { solfege: 'Re', cn: '2' },
+      'E': { solfege: 'Mi', cn: '3' },
+      'F': { solfege: 'Fa', cn: '4' },
+      'G': { solfege: 'Sol', cn: '5' },
+      'A': { solfege: 'La', cn: '6' },
+      'B': { solfege: 'Si', cn: '7' }
+    };
+
+    function parsePitch(pitchStr) {
+      if (!pitchStr) return null;
+      const match = pitchStr.match(/^([A-G])([#b]?)(\d)$/);
+      if (!match) return null;
+      const [, letter, accidental, octaveStr] = match;
+      const octave = parseInt(octaveStr, 10);
+
+      const semitoneOffsets = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+      let midi = (octave + 1) * 12 + semitoneOffsets[letter];
+      if (accidental === '#') midi += 1;
+      if (accidental === 'b') midi -= 1;
+
+      const diatonicOffsets = { C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6 };
+      const diatonicStep = octave * 7 + diatonicOffsets[letter];
+
+      const freq = 440 * Math.pow(2, (midi - 69) / 12);
+      const info = NOTE_NAMES_MAP[letter];
+      const displayPitch = `${letter}${accidental}${octave}`;
+      const accPrefix = accidental === '#' ? '♯' : accidental === 'b' ? '♭' : '';
+      const solfege = `${accPrefix}${info.solfege}`;
+
+      return {
+        pitch: displayPitch,
+        letter,
+        accidental,
+        octave,
+        midi,
+        diatonicStep,
+        freq,
+        solfege,
+        labelFull: `${displayPitch} (${solfege})`
+      };
+    }
+
+    /**
+     * ============================================================================
+     * 2. Web Audio API 多声部原声钢琴与节拍器合成器
+     * ============================================================================
+     */
+    class PianoSynth {
+      constructor() {
+        this.ctx = null;
+      }
+
+      ensureContext() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          this.ctx = new AudioCtx();
+        }
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+
+      /**
+       * 播放单个钢琴音符（支持多音同时发声且防削波）
+       */
+      playNote(pitchStr, durationSec = 0.8, velocity = 0.7) {
+        const parsed = parsePitch(pitchStr);
+        if (!parsed) return;
+
+        this.ensureContext();
+        const now = this.ctx.currentTime;
+        const freq = parsed.freq;
+
+        const masterGain = this.ctx.createGain();
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(Math.min(freq * 6.5, 5200), now);
+        filter.frequency.exponentialRampToValueAtTime(Math.max(freq * 1.7, 380), now + durationSec + 0.45);
+
+        const partials = [
+          { ratio: 1, type: 'triangle', gain: 0.62 },
+          { ratio: 2, type: 'sine',     gain: 0.24 },
+          { ratio: 3, type: 'sine',     gain: 0.10 },
+          { ratio: 4, type: 'sine',     gain: 0.04 }
+        ];
+
+        // 适度控制单音峰值，确保双手双音和弦同时奏响时清澈不失真
+        const peakGain = 0.21 * velocity;
+        masterGain.gain.setValueAtTime(0.0001, now);
+        masterGain.gain.linearRampToValueAtTime(peakGain, now + 0.012);
+        masterGain.gain.exponentialRampToValueAtTime(peakGain * 0.52, now + 0.24);
+        const releaseEnd = now + Math.max(durationSec, 0.32) + 0.48;
+        masterGain.gain.exponentialRampToValueAtTime(0.0001, releaseEnd);
+
+        partials.forEach(p => {
+          const osc = this.ctx.createOscillator();
+          const pGain = this.ctx.createGain();
+          osc.type = p.type;
+          osc.frequency.setValueAtTime(freq * p.ratio, now);
+          pGain.gain.setValueAtTime(p.gain, now);
+
+          osc.connect(pGain);
+          pGain.connect(filter);
+
+          osc.start(now);
+          osc.stop(releaseEnd + 0.05);
+        });
+
+        filter.connect(masterGain);
+        masterGain.connect(this.ctx.destination);
+      }
+
+      /**
+       * 播放清脆木鱼节拍器音色
+       */
+      playMetronomeClick(isDownbeat = false) {
+        this.ensureContext();
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(isDownbeat ? 1100 : 780, now);
+        osc.frequency.exponentialRampToValueAtTime(isDownbeat ? 550 : 390, now + 0.04);
+
+        gain.gain.setValueAtTime(isDownbeat ? 0.22 : 0.14, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.05);
+      }
+    }
+
+    const synth = new PianoSynth();
+
+    /**
+     * ============================================================================
+     * 2.5 Web Audio API 实时麦克风单音音高检测器 (自相关算法 + 100ms 稳定窗口防抖)
+     * ============================================================================
+     */
+    class MicPitchDetector {
+      constructor(onStablePitch, onRawUpdate) {
+        this.onStablePitch = onStablePitch;
+        this.onRawUpdate = onRawUpdate;
+        this.audioCtx = null;
+        this.stream = null;
+        this.analyser = null;
+        this.rafId = null;
+        this.isRunning = false;
+
+        this.rmsThreshold = 0.03; // 音量门限（默认 3%）
+        this.candidatePitch = null;
+        this.candidateStartTime = 0;
+        this.lastTriggeredPitch = null;
+        this.lastTriggerTime = 0;
+        this.stabilityMs = 100; // 100ms 稳定窗口过滤瞬态杂音
+      }
+
+      setThreshold(percentVal) {
+        this.rmsThreshold = Math.max(0.005, percentVal / 100);
+      }
+
+      async start() {
+        if (this.isRunning) return true;
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            updateLiveNoteBar('⚠️ 当前浏览器不支持麦克风权限（请使用 HTTPS 或本地文件在 Chrome / Samsung Internet 中打开）');
+            return false;
+          }
+          this.stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false
+            }
+          });
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          this.audioCtx = new AudioCtx();
+          const source = this.audioCtx.createMediaStreamSource(this.stream);
+          this.analyser = this.audioCtx.createAnalyser();
+          this.analyser.fftSize = 2048;
+          source.connect(this.analyser);
+
+          this.isRunning = true;
+          this.buffer = new Float32Array(this.analyser.fftSize);
+          this.loop();
+          return true;
+        } catch (err) {
+          console.error('麦克风启动失败:', err);
+          updateLiveNoteBar('⚠️ 无法获取麦克风权限：请在浏览器地址栏允许麦克风访问后重试');
+          return false;
+        }
+      }
+
+      stop() {
+        this.isRunning = false;
+        if (this.rafId) {
+          cancelAnimationFrame(this.rafId);
+          this.rafId = null;
+        }
+        if (this.stream) {
+          this.stream.getTracks().forEach(track => track.stop());
+          this.stream = null;
+        }
+        if (this.audioCtx) {
+          this.audioCtx.close();
+          this.audioCtx = null;
+        }
+        this.candidatePitch = null;
+        this.lastTriggeredPitch = null;
+      }
+
+      /**
+       * 时域归一化自相关音高检测（对钢琴 A2=110Hz 至 C6=1046Hz 单音精准有效）
+       */
+      autoCorrelate(buf, sampleRate) {
+        const SIZE = buf.length;
+        let rms = 0;
+        for (let i = 0; i < SIZE; i++) {
+          rms += buf[i] * buf[i];
+        }
+        rms = Math.sqrt(rms / SIZE);
+
+        if (rms < this.rmsThreshold) {
+          return { freq: -1, rms };
+        }
+
+        // 裁剪首尾静音段以提高自相关峰值的清晰度
+        let r1 = 0;
+        let r2 = SIZE - 1;
+        const thres = 0.2;
+        for (let i = 0; i < SIZE / 2; i++) {
+          if (Math.abs(buf[i]) < thres) { r1 = i; break; }
+        }
+        for (let i = 1; i < SIZE / 2; i++) {
+          if (Math.abs(buf[SIZE - i]) < thres) { r2 = SIZE - i; break; }
+        }
+
+        const trimmed = buf.slice(r1, r2);
+        const len = trimmed.length;
+        if (len < 64) return { freq: -1, rms };
+
+        const c = new Float32Array(len);
+        for (let i = 0; i < len; i++) {
+          let sum = 0;
+          for (let j = 0; j < len - i; j++) {
+            sum += trimmed[j] * trimmed[j + i];
+          }
+          c[i] = sum;
+        }
+
+        let d = 0;
+        while (d < len - 1 && c[d] > c[d + 1]) d++;
+
+        let maxVal = -1;
+        let maxPos = -1;
+        // 限制频率范围：95Hz (G2) ~ 1250Hz (D#6)
+        const minLag = Math.floor(sampleRate / 1250);
+        const maxLag = Math.min(len - 1, Math.floor(sampleRate / 95));
+
+        for (let i = Math.max(d, minLag); i <= maxLag; i++) {
+          if (c[i] > maxVal) {
+            maxVal = c[i];
+            maxPos = i;
+          }
+        }
+
+        if (maxPos <= 0 || maxVal < c[0] * 0.45) {
+          return { freq: -1, rms };
+        }
+
+        // 抛物线插值提升频率精度
+        let T0 = maxPos;
+        if (maxPos > 0 && maxPos < len - 1) {
+          const x1 = c[maxPos - 1];
+          const x2 = c[maxPos];
+          const x3 = c[maxPos + 1];
+          const a = (x1 + x3 - 2 * x2) / 2;
+          const b = (x3 - x1) / 2;
+          if (a !== 0) T0 = T0 - b / (2 * a);
+        }
+
+        return { freq: sampleRate / T0, rms };
+      }
+
+      freqToPitchName(freq) {
+        if (!freq || freq <= 0) return null;
+        const midi = Math.round(69 + 12 * Math.log2(freq / 440));
+        if (midi < 36 || midi > 96) return null; // C2 ~ C7
+        const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+        const octave = Math.floor(midi / 12) - 1;
+        const noteName = names[midi % 12];
+        return `${noteName}${octave}`;
+      }
+
+      loop() {
+        if (!this.isRunning) return;
+        this.analyser.getFloatTimeDomainData(this.buffer);
+        const { freq, rms } = this.autoCorrelate(this.buffer, this.audioCtx.sampleRate);
+        const pitchName = this.freqToPitchName(freq);
+        const now = performance.now();
+
+        if (this.onRawUpdate) {
+          this.onRawUpdate(pitchName, rms);
+        }
+
+        if (pitchName) {
+          if (pitchName === this.candidatePitch) {
+            // 同一音高持续稳定超过 stabilityMs (100ms) 才判定为有效弹奏
+            if (now - this.candidateStartTime >= this.stabilityMs) {
+              // 防止同一个持续长音在 320ms 内重复触发游标连续跳格
+              if (pitchName !== this.lastTriggeredPitch || (now - this.lastTriggerTime > 320)) {
+                this.lastTriggeredPitch = pitchName;
+                this.lastTriggerTime = now;
+                if (this.onStablePitch) {
+                  this.onStablePitch(pitchName);
+                }
+              }
+            }
+          } else {
+            this.candidatePitch = pitchName;
+            this.candidateStartTime = now;
+          }
+        } else {
+          // 声音低于门限（松开琴键或休止），清空锁定以便连续弹同音（如 E5 -> E5）
+          this.candidatePitch = null;
+          this.lastTriggeredPitch = null;
+        }
+
+        this.rafId = requestAnimationFrame(() => this.loop());
+      }
+    }
+
+    /**
+     * ============================================================================
+     * 3. 进阶曲库 (《献给爱丽丝》A段完整版，24小节，3/8拍，a小调)
+     * ============================================================================
+     */
+    const SONGS = [
+      // --------------------------------------------------------------------------
+      // 曲目：《献给爱丽丝》(Für Elise - A段完整版，24小节，3/8拍，a小调)
+      // --------------------------------------------------------------------------
+      {
+        id: 'furelise',
+        title: '《献给爱丽丝》A段完整版',
+        subtitle: '经典回旋曲主题与过渡乐段 · a小调 · 3/8拍 · 共24小节',
+        composer: '路德维希·范·贝多芬 (Beethoven)',
+        timeSigTop: 3,
+        timeSigBottom: 8,
+        beatsPerMeasure: 3,
+        defaultTempo: 96,
+        tip: '练习提示：本曲为 3/8 拍（每小节3个八分音符）。注意主题标志性的 E5 - D#5 半音交替（用5指和4指轻巧交替），以及左右手三音一组琶音的无缝衔接！',
+        measuresPerLine: 3,
+        measures: [
+          // 第1小节：弱起动机 E5 D#5
+          {
+            rh: [
+              { beat: 2, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 2.5, pitches: ['D#5'], dur: 0.5, finger: 4 }
+            ],
+            lh: []
+          },
+          // 第2小节：E5 D#5 E5 B4 D5 C5
+          {
+            rh: [
+              { beat: 0, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['D#5'], dur: 0.5, finger: 4 },
+              { beat: 1, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 1.5, pitches: ['B4'], dur: 0.5, finger: 2 },
+              { beat: 2, pitches: ['D5'], dur: 0.5, finger: 4 },
+              { beat: 2.5, pitches: ['C5'], dur: 0.5, finger: 3 }
+            ],
+            lh: []
+          },
+          // 第3小节：A4 (左手接力 A2 E3 A3) + 右手 C4 E4 A4
+          {
+            rh: [
+              { beat: 0, pitches: ['A4'], dur: 1, finger: 1 },
+              { beat: 1.5, pitches: ['C4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['E4'], dur: 0.5, finger: 2 },
+              { beat: 2.5, pitches: ['A4'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['A2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['A3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第4小节：B4 (左手接力 E2 E3 G#3) + 右手 E4 G#4 B4
+          {
+            rh: [
+              { beat: 0, pitches: ['B4'], dur: 1, finger: 5 },
+              { beat: 1.5, pitches: ['E4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['G#4'], dur: 0.5, finger: 2 },
+              { beat: 2.5, pitches: ['B4'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['E2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['G#3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第5小节：C5 (左手 A2 E3 A3) + 右手 E4 E5 D#5
+          {
+            rh: [
+              { beat: 0, pitches: ['C5'], dur: 1, finger: 5 },
+              { beat: 1.5, pitches: ['E4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 2.5, pitches: ['D#5'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['A2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['A3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第6小节：E5 D#5 E5 B4 D5 C5
+          {
+            rh: [
+              { beat: 0, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['D#5'], dur: 0.5, finger: 4 },
+              { beat: 1, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 1.5, pitches: ['B4'], dur: 0.5, finger: 2 },
+              { beat: 2, pitches: ['D5'], dur: 0.5, finger: 4 },
+              { beat: 2.5, pitches: ['C5'], dur: 0.5, finger: 3 }
+            ],
+            lh: []
+          },
+          // 第7小节：A4 + C4 E4 A4
+          {
+            rh: [
+              { beat: 0, pitches: ['A4'], dur: 1, finger: 1 },
+              { beat: 1.5, pitches: ['C4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['E4'], dur: 0.5, finger: 2 },
+              { beat: 2.5, pitches: ['A4'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['A2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['A3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第8小节：B4 + E4 C5 B4 (第一句结束)
+          {
+            rh: [
+              { beat: 0, pitches: ['B4'], dur: 1, finger: 5 },
+              { beat: 1.5, pitches: ['E4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['C5'], dur: 0.5, finger: 4 },
+              { beat: 2.5, pitches: ['B4'], dur: 0.5, finger: 3 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['E2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['G#3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第9小节：A4 解决 + 过渡句开始 B4 C5 D5
+          {
+            rh: [
+              { beat: 0, pitches: ['A4'], dur: 1, finger: 2 },
+              { beat: 1.5, pitches: ['B4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['C5'], dur: 0.5, finger: 2 },
+              { beat: 2.5, pitches: ['D5'], dur: 0.5, finger: 3 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['A2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['A3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第10小节：C大调明朗乐句 E5 (附点四分) + G4 F5 E5
+          {
+            rh: [
+              { beat: 0, pitches: ['E5'], dur: 1.5, finger: 4 },
+              { beat: 1.5, pitches: ['G4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['F5'], dur: 0.5, finger: 5 },
+              { beat: 2.5, pitches: ['E5'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['C3'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['G3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['C4'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第11小节：D5 (附点四分) + F4 E5 D5
+          {
+            rh: [
+              { beat: 0, pitches: ['D5'], dur: 1.5, finger: 3 },
+              { beat: 1.5, pitches: ['F4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 2.5, pitches: ['D5'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['G2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['D3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['G3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第12小节：C5 (附点四分) + E4 D5 C5
+          {
+            rh: [
+              { beat: 0, pitches: ['C5'], dur: 1.5, finger: 3 },
+              { beat: 1.5, pitches: ['E4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['D5'], dur: 0.5, finger: 4 },
+              { beat: 2.5, pitches: ['C5'], dur: 0.5, finger: 3 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['A2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['A3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第13小节：B4 + E4 E5 (八度跳跃)
+          {
+            rh: [
+              { beat: 0, pitches: ['B4'], dur: 1, finger: 2 },
+              { beat: 1, pitches: ['E4'], dur: 1, finger: 1 },
+              { beat: 2, pitches: ['E5'], dur: 1, finger: 5 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['E2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['G#3'], dur: 1, finger: 1 },
+              { beat: 2, pitches: ['E3'], dur: 1, finger: 2 }
+            ]
+          },
+          // 第14小节：半音阶华彩 E5 D#5 E5 D#5 E5 D#5
+          {
+            rh: [
+              { beat: 0, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['D#5'], dur: 0.5, finger: 4 },
+              { beat: 1, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 1.5, pitches: ['D#5'], dur: 0.5, finger: 4 },
+              { beat: 2, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 2.5, pitches: ['D#5'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['E2'], dur: 3, finger: 5 }
+            ]
+          },
+          // 第15小节：主题再现 E5 D#5 E5 B4 D5 C5
+          {
+            rh: [
+              { beat: 0, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['D#5'], dur: 0.5, finger: 4 },
+              { beat: 1, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 1.5, pitches: ['B4'], dur: 0.5, finger: 2 },
+              { beat: 2, pitches: ['D5'], dur: 0.5, finger: 4 },
+              { beat: 2.5, pitches: ['C5'], dur: 0.5, finger: 3 }
+            ],
+            lh: []
+          },
+          // 第16小节：A4 + C4 E4 A4
+          {
+            rh: [
+              { beat: 0, pitches: ['A4'], dur: 1, finger: 1 },
+              { beat: 1.5, pitches: ['C4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['E4'], dur: 0.5, finger: 2 },
+              { beat: 2.5, pitches: ['A4'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['A2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['A3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第17小节：B4 + E4 G#4 B4
+          {
+            rh: [
+              { beat: 0, pitches: ['B4'], dur: 1, finger: 5 },
+              { beat: 1.5, pitches: ['E4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['G#4'], dur: 0.5, finger: 2 },
+              { beat: 2.5, pitches: ['B4'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['E2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['G#3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第18小节：C5 + E4 E5 D#5
+          {
+            rh: [
+              { beat: 0, pitches: ['C5'], dur: 1, finger: 5 },
+              { beat: 1.5, pitches: ['E4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 2.5, pitches: ['D#5'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['A2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['A3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第19小节：E5 D#5 E5 B4 D5 C5
+          {
+            rh: [
+              { beat: 0, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['D#5'], dur: 0.5, finger: 4 },
+              { beat: 1, pitches: ['E5'], dur: 0.5, finger: 5 },
+              { beat: 1.5, pitches: ['B4'], dur: 0.5, finger: 2 },
+              { beat: 2, pitches: ['D5'], dur: 0.5, finger: 4 },
+              { beat: 2.5, pitches: ['C5'], dur: 0.5, finger: 3 }
+            ],
+            lh: []
+          },
+          // 第20小节：A4 + C4 E4 A4
+          {
+            rh: [
+              { beat: 0, pitches: ['A4'], dur: 1, finger: 1 },
+              { beat: 1.5, pitches: ['C4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['E4'], dur: 0.5, finger: 2 },
+              { beat: 2.5, pitches: ['A4'], dur: 0.5, finger: 4 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['A2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['A3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第21小节：B4 + E4 C5 B4
+          {
+            rh: [
+              { beat: 0, pitches: ['B4'], dur: 1, finger: 5 },
+              { beat: 1.5, pitches: ['E4'], dur: 0.5, finger: 1 },
+              { beat: 2, pitches: ['C5'], dur: 0.5, finger: 4 },
+              { beat: 2.5, pitches: ['B4'], dur: 0.5, finger: 3 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['E2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['G#3'], dur: 0.5, finger: 1 }
+            ]
+          },
+          // 第22小节：A4 过渡到和弦终止
+          {
+            rh: [
+              { beat: 0, pitches: ['A4'], dur: 1, finger: 2 },
+              { beat: 1, pitches: ['C5'], dur: 1, finger: 3 },
+              { beat: 2, pitches: ['E5'], dur: 1, finger: 5 }
+            ],
+            lh: [
+              { beat: 0, pitches: ['A2'], dur: 0.5, finger: 5 },
+              { beat: 0.5, pitches: ['E3'], dur: 0.5, finger: 2 },
+              { beat: 1, pitches: ['A3'], dur: 2, finger: 1 }
+            ]
+          },
+          // 第23小节：属七到主和弦准备
+          {
+            rh: [
+              { beat: 0, pitches: ['D5'], dur: 1, finger: 4 },
+              { beat: 1, pitches: ['C5'], dur: 1, finger: 3 },
+              { beat: 2, pitches: ['G#4', 'B4'], dur: 1, finger: '1/2' }
+            ],
+            lh: [
+              { beat: 0, pitches: ['D3'], dur: 1, finger: 4 },
+              { beat: 1, pitches: ['E3'], dur: 1, finger: 2 },
+              { beat: 2, pitches: ['E2'], dur: 1, finger: 5 }
+            ]
+          },
+          // 第24小节：A小调完整结束和弦
+          {
+            rh: [
+              { beat: 0, pitches: ['C4', 'A4'], dur: 3, finger: '1/5' }
+            ],
+            lh: [
+              { beat: 0, pitches: ['A2', 'E3'], dur: 3, finger: '5/1' }
+            ]
+          }
+        ]
+      }
+    ];
+
+    /**
+     * ============================================================================
+     * 4. 应用全局状态 (Application State)
+     * ============================================================================
+     */
+    const state = {
+      currentSongIndex: 0,
+      tempo: 96,
+      handMode: 'both', // 'both' | 'rh' | 'lh'
+      showNoteNames: true,
+      showFingering: true,
+      autoScroll: true,
+      metronomeOn: false,
+      loopEnabled: false,
+      loopStartMeasure: 1, // 1-based
+      loopEndMeasure: 4,   // 1-based
+      isPlaying: false,
+      currentHalfBeat: 0,  // 以 0.5 拍（八分音符）为单位高精度推进！
+      timerId: null,
+      tapTimestamps: [],   // 用于平板 Tap Tempo 测速
+      micFollowEnabled: false,
+      followSequence: [],  // 按时间排序的期待音符游标序列
+      cursorIndex: 0       // 当前等待弹奏的音符游标位置
+    };
+
+    /**
+     * 构建《献给爱丽丝》的线性跟谱游标序列（按小节与拍点顺序排列，优先追踪旋律与单音接力）
+     */
+    function buildFollowSequence() {
+      const song = SONGS[state.currentSongIndex];
+      const seq = [];
+      const beatsPerMeasure = song.beatsPerMeasure;
+
+      song.measures.forEach((m, mIdx) => {
+        const measureEvents = [];
+        // 收集右手事件
+        (m.rh || []).forEach((ev, idx) => {
+          measureEvents.push({
+            hand: 'rh',
+            measureIdx: mIdx,
+            beat: ev.beat,
+            globalBeat: mIdx * beatsPerMeasure + ev.beat,
+            pitches: ev.pitches,
+            domId: `note-m${mIdx}-rh-${idx}`
+          });
+        });
+        // 当右手没有音符的拍点（例如第3小节第0~1拍左手 A2-E3-A3 接力琶音），自动纳入左手单音，实现完整无缝跟谱！
+        (m.lh || []).forEach((ev, idx) => {
+          const rhHasSimultaneous = (m.rh || []).some(rEv => Math.abs(rEv.beat - ev.beat) < 0.05);
+          if (!rhHasSimultaneous) {
+            measureEvents.push({
+              hand: 'lh',
+              measureIdx: mIdx,
+              beat: ev.beat,
+              globalBeat: mIdx * beatsPerMeasure + ev.beat,
+              pitches: ev.pitches,
+              domId: `note-m${mIdx}-lh-${idx}`
+            });
+          }
+        });
+
+        measureEvents.sort((a, b) => a.beat - b.beat);
+        seq.push(...measureEvents);
+      });
+
+      state.followSequence = seq;
+      if (state.cursorIndex >= seq.length) {
+        state.cursorIndex = 0;
+      }
+    }
+
+    /**
+     * 刷新五线谱上的跟谱游标视觉提示（绿色光标指示当前等待弹奏的音符）
+     */
+    function renderFollowCursorVisual(matchedDomId = null) {
+      document.querySelectorAll('.note-group').forEach(el => {
+        el.classList.remove('cursor-target', 'mic-matched');
+      });
+      document.querySelectorAll('.follow-cursor-beam').forEach(el => el.remove());
+
+      if (matchedDomId) {
+        const matchedEl = document.getElementById(matchedDomId);
+        if (matchedEl) {
+          matchedEl.classList.add('mic-matched');
+        }
+      }
+
+      const targetItem = state.followSequence[state.cursorIndex];
+      if (targetItem) {
+        const targetEl = document.getElementById(targetItem.domId);
+        if (targetEl) {
+          targetEl.classList.add('cursor-target');
+
+          // 在期待音符位置绘制醒目的绿色竖向光束与顶部三角指示标
+          const svg = targetEl.closest('svg');
+          const cx = parseFloat(targetEl.getAttribute('data-cx'));
+          if (svg && !Number.isNaN(cx)) {
+            const svgNS = 'http://www.w3.org/2000/svg';
+            const beamGroup = document.createElementNS(svgNS, 'g');
+            beamGroup.setAttribute('class', 'follow-cursor-beam');
+
+            const vLine = document.createElementNS(svgNS, 'line');
+            vLine.setAttribute('x1', cx);
+            vLine.setAttribute('y1', '34');
+            vLine.setAttribute('x2', cx);
+            vLine.setAttribute('y2', '242');
+            vLine.setAttribute('stroke', '#10b981');
+            vLine.setAttribute('stroke-width', '2.5');
+            vLine.setAttribute('stroke-dasharray', '4 3');
+            beamGroup.appendChild(vLine);
+
+            const arrow = document.createElementNS(svgNS, 'polygon');
+            arrow.setAttribute('points', `${cx - 6},26 ${cx + 6},26 ${cx},35`);
+            arrow.setAttribute('fill', '#10b981');
+            beamGroup.appendChild(arrow);
+
+            svg.appendChild(beamGroup);
+          }
+        }
+        document.getElementById('liveMeasureBadge').textContent = `跟谱第 ${targetItem.measureIdx + 1} / ${SONGS[state.currentSongIndex].measures.length} 小节`;
+
+        if (state.autoScroll) {
+          const lineIdx = Math.floor(targetItem.measureIdx / (SONGS[state.currentSongIndex].measuresPerLine || 4));
+          const lineEl = document.getElementById(`staff-line-${lineIdx}`);
+          if (lineEl) {
+            lineEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        }
+      }
+    }
+
+    /**
+     * 处理识别到的音高（来自麦克风、外接 MIDI 键盘或屏幕虚拟键盘）：
+     * 在当前游标及往后 1~2 个音符窗口内匹配推进
+     */
+    function handleMicPitchMatch(detectedPitch, source = 'mic') {
+      if (state.followSequence.length === 0) return;
+      // 麦克风来源需要开启跟谱开关；虚拟键盘点击或 MIDI 键盘可随时推进游标
+      if (source === 'mic' && !state.micFollowEnabled) return;
+
+      // 优先检查当前游标 (offset 0)，以及往后 1~2 个音符（防漏音卡死）
+      const lookaheadWindow = 2;
+      let matchedOffset = -1;
+
+      for (let offset = 0; offset <= lookaheadWindow; offset++) {
+        const idx = state.cursorIndex + offset;
+        if (idx >= state.followSequence.length) break;
+        const item = state.followSequence[idx];
+        if (item.pitches.includes(detectedPitch)) {
+          matchedOffset = offset;
+          break;
+        }
+      }
+
+      if (matchedOffset !== -1) {
+        const matchedIdx = state.cursorIndex + matchedOffset;
+        const matchedItem = state.followSequence[matchedIdx];
+        const parsed = parsePitch(detectedPitch);
+
+        // 底部虚拟琴键同步亮起反馈
+        clearHighlights();
+        highlightPianoKey(detectedPitch, matchedItem.hand);
+
+        // 游标往前推进一格
+        state.cursorIndex = matchedIdx + 1;
+        if (state.cursorIndex >= state.followSequence.length) {
+          renderFollowCursorVisual(matchedItem.domId);
+          updateLiveNoteBar(`🎉 太棒了！已完成《献给爱丽丝》全曲 24 小节跟谱演奏！游标已自动回到开头`);
+          state.cursorIndex = 0;
+          setTimeout(() => renderFollowCursorVisual(), 900);
+          return;
+        }
+
+        const nextItem = state.followSequence[state.cursorIndex];
+        renderFollowCursorVisual(matchedItem.domId);
+        updateLiveNoteBar(
+          `✅ 弹对了 [第${matchedItem.measureIdx + 1}小节]：${parsed ? parsed.labelFull : detectedPitch}  →  下一个期待音符：${nextItem.pitches.join('/')}`
+        );
+        return true;
+      }
+      return false;
+    }
+
+    const micDetector = new MicPitchDetector(
+      (stablePitch) => handleMicPitchMatch(stablePitch),
+      (rawPitch, rms) => {
+        const pitchEl = document.getElementById('micDetectedPitch');
+        const barEl = document.getElementById('micVolumeBar');
+        if (pitchEl) pitchEl.textContent = rawPitch || '--';
+        if (barEl) {
+          const pct = Math.min(100, Math.round(rms * 650));
+          barEl.style.width = `${pct}%`;
+        }
+      }
+    );
+
+    /**
+     * ============================================================================
+     * 5. 高精度多声部大谱表 SVG 渲染引擎 (支持双音和弦、八分连杠、附点、临时升降号)
+     * ============================================================================
+     */
+    function renderSheetMusic() {
+      const song = SONGS[state.currentSongIndex];
+      buildFollowSequence();
+      document.getElementById('sheetTitle').textContent = song.title;
+      document.getElementById('sheetSubtitle').textContent = song.subtitle;
+      document.getElementById('sheetComposer').textContent = song.composer;
+      document.getElementById('practiceTip').textContent = '💡 ' + song.tip;
+
+      const container = document.getElementById('sheetMusicContainer');
+      container.innerHTML = '';
+
+      const measuresPerLine = song.measuresPerLine || 3;
+      const totalLines = Math.ceil(song.measures.length / measuresPerLine);
+      const beatsPerMeasure = song.beatsPerMeasure || 4;
+
+      const SVG_WIDTH = 900;
+      const SVG_HEIGHT = 290;
+      const LINE_SPACING = 11;
+      const HALF_STEP = LINE_SPACING / 2;
+
+      const TREBLE_TOP_Y = 54;
+      const TREBLE_BOTTOM_Y = TREBLE_TOP_Y + 4 * LINE_SPACING; // E4 = 98
+
+      const BASS_TOP_Y = 176;
+      const BASS_BOTTOM_Y = BASS_TOP_Y + 4 * LINE_SPACING; // G2 = 220
+
+      const CLEF_AREA_WIDTH = 106;
+      const RIGHT_MARGIN = 18;
+      const USABLE_WIDTH = SVG_WIDTH - CLEF_AREA_WIDTH - RIGHT_MARGIN;
+
+      function getNoteY(diatonicStep, clef) {
+        if (clef === 'treble') {
+          return TREBLE_BOTTOM_Y - (diatonicStep - 30) * HALF_STEP;
+        } else {
+          return BASS_TOP_Y - (diatonicStep - 26) * HALF_STEP;
+        }
+      }
+
+      for (let lineIdx = 0; lineIdx < totalLines; lineIdx++) {
+        const startMeasure = lineIdx * measuresPerLine;
+        const lineMeasures = song.measures.slice(startMeasure, startMeasure + measuresPerLine);
+        const measureWidth = USABLE_WIDTH / lineMeasures.length;
+
+        const cardDiv = document.createElement('div');
+        cardDiv.id = `staff-line-${lineIdx}`;
+        cardDiv.className = 'staff-row-card rounded-xl border border-slate-200/80 bg-slate-50/40 p-2 overflow-x-auto sheet-scroll-container transition-shadow';
+
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('viewBox', `0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`);
+        svg.setAttribute('class', 'w-full min-w-[660px] h-auto select-none');
+
+        // 1. 大谱表花括弧与连接竖线
+        const leftBarX = 24;
+        const braceLine = document.createElementNS(svgNS, 'line');
+        braceLine.setAttribute('x1', leftBarX);
+        braceLine.setAttribute('y1', TREBLE_TOP_Y);
+        braceLine.setAttribute('x2', leftBarX);
+        braceLine.setAttribute('y2', BASS_BOTTOM_Y);
+        braceLine.setAttribute('stroke', '#1e293b');
+        braceLine.setAttribute('stroke-width', '2.5');
+        svg.appendChild(braceLine);
+
+        const braceCurve = document.createElementNS(svgNS, 'path');
+        const midY = (TREBLE_TOP_Y + BASS_BOTTOM_Y) / 2;
+        braceCurve.setAttribute('d', `M ${leftBarX - 4} ${TREBLE_TOP_Y} C ${leftBarX - 16} ${TREBLE_TOP_Y + 26}, ${leftBarX - 6} ${midY - 12}, ${leftBarX - 18} ${midY} C ${leftBarX - 6} ${midY + 12}, ${leftBarX - 16} ${BASS_BOTTOM_Y - 26}, ${leftBarX - 4} ${BASS_BOTTOM_Y}`);
+        braceCurve.setAttribute('fill', 'none');
+        braceCurve.setAttribute('stroke', '#1e293b');
+        braceCurve.setAttribute('stroke-width', '2.5');
+        braceCurve.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(braceCurve);
+
+        // 2. 高音与低音谱表五线
+        for (let i = 0; i < 5; i++) {
+          const ty = TREBLE_TOP_Y + i * LINE_SPACING;
+          const tLine = document.createElementNS(svgNS, 'line');
+          tLine.setAttribute('x1', leftBarX);
+          tLine.setAttribute('y1', ty);
+          tLine.setAttribute('x2', SVG_WIDTH - RIGHT_MARGIN);
+          tLine.setAttribute('y2', ty);
+          tLine.setAttribute('stroke', '#64748b');
+          tLine.setAttribute('stroke-width', '1.15');
+          svg.appendChild(tLine);
+
+          const by = BASS_TOP_Y + i * LINE_SPACING;
+          const bLine = document.createElementNS(svgNS, 'line');
+          bLine.setAttribute('x1', leftBarX);
+          bLine.setAttribute('y1', by);
+          bLine.setAttribute('x2', SVG_WIDTH - RIGHT_MARGIN);
+          bLine.setAttribute('y2', by);
+          bLine.setAttribute('stroke', '#64748b');
+          bLine.setAttribute('stroke-width', '1.15');
+          svg.appendChild(bLine);
+        }
+
+        // 3. 高低音谱号
+        const trebleClef = document.createElementNS(svgNS, 'text');
+        trebleClef.setAttribute('x', leftBarX + 7);
+        trebleClef.setAttribute('y', TREBLE_BOTTOM_Y - 2);
+        trebleClef.setAttribute('font-size', '62');
+        trebleClef.setAttribute('font-family', 'serif');
+        trebleClef.setAttribute('fill', '#0f172a');
+        trebleClef.textContent = '𝄞';
+        svg.appendChild(trebleClef);
+
+        const bassClef = document.createElementNS(svgNS, 'text');
+        bassClef.setAttribute('x', leftBarX + 9);
+        bassClef.setAttribute('y', BASS_TOP_Y + 34);
+        bassClef.setAttribute('font-size', '46');
+        bassClef.setAttribute('font-family', 'serif');
+        bassClef.setAttribute('fill', '#0f172a');
+        bassClef.textContent = '𝄢';
+        svg.appendChild(bassClef);
+
+        // 第一行绘制拍号 (如 4/4 或 3/8)
+        if (lineIdx === 0) {
+          [
+            { y: TREBLE_TOP_Y + 19, txt: String(song.timeSigTop) },
+            { y: TREBLE_TOP_Y + 41, txt: String(song.timeSigBottom) },
+            { y: BASS_TOP_Y + 19, txt: String(song.timeSigTop) },
+            { y: BASS_TOP_Y + 41, txt: String(song.timeSigBottom) }
+          ].forEach(ts => {
+            const t = document.createElementNS(svgNS, 'text');
+            t.setAttribute('x', leftBarX + 55);
+            t.setAttribute('y', ts.y);
+            t.setAttribute('font-size', '22');
+            t.setAttribute('font-weight', 'bold');
+            t.setAttribute('font-family', 'Georgia, serif');
+            t.setAttribute('fill', '#0f172a');
+            t.textContent = ts.txt;
+            svg.appendChild(t);
+          });
+        }
+
+        // 4. 遍历绘制该行中的每一个小节
+        lineMeasures.forEach((measure, mLocalIdx) => {
+          const mGlobalIdx = startMeasure + mLocalIdx;
+          const mNumber1Based = mGlobalIdx + 1;
+          const mStartX = CLEF_AREA_WIDTH + mLocalIdx * measureWidth;
+          const mEndX = mStartX + measureWidth;
+
+          // 可点击的小节背景热区（点击可直接跳至该小节开头播放）
+          const mBg = document.createElementNS(svgNS, 'rect');
+          mBg.setAttribute('x', mStartX);
+          mBg.setAttribute('y', TREBLE_TOP_Y - 12);
+          mBg.setAttribute('width', measureWidth);
+          mBg.setAttribute('height', BASS_BOTTOM_Y - TREBLE_TOP_Y + 24);
+          mBg.setAttribute('fill', 'transparent');
+          mBg.setAttribute('class', 'measure-bg');
+          mBg.setAttribute('data-measure-idx', mGlobalIdx);
+          if (state.loopEnabled && mNumber1Based >= state.loopStartMeasure && mNumber1Based <= state.loopEndMeasure) {
+            mBg.classList.add('in-loop');
+          }
+          mBg.addEventListener('click', () => {
+            jumpToMeasure(mGlobalIdx, true);
+          });
+          svg.appendChild(mBg);
+
+          // 小节号标记
+          const mNum = document.createElementNS(svgNS, 'text');
+          mNum.setAttribute('x', mStartX + 5);
+          mNum.setAttribute('y', TREBLE_TOP_Y - 18);
+          mNum.setAttribute('font-size', '11.5');
+          mNum.setAttribute('font-weight', '700');
+          mNum.setAttribute('fill', '#64748b');
+          mNum.textContent = `${mNumber1Based}`;
+          svg.appendChild(mNum);
+
+          // 小节线
+          const isLastMeasure = mGlobalIdx === song.measures.length - 1;
+          const barLine = document.createElementNS(svgNS, 'line');
+          barLine.setAttribute('x1', isLastMeasure ? mEndX - 5 : mEndX);
+          barLine.setAttribute('y1', TREBLE_TOP_Y);
+          barLine.setAttribute('x2', isLastMeasure ? mEndX - 5 : mEndX);
+          barLine.setAttribute('y2', BASS_BOTTOM_Y);
+          barLine.setAttribute('stroke', '#334155');
+          barLine.setAttribute('stroke-width', '1.35');
+          svg.appendChild(barLine);
+
+          if (isLastMeasure) {
+            const endThickLine = document.createElementNS(svgNS, 'line');
+            endThickLine.setAttribute('x1', mEndX);
+            endThickLine.setAttribute('y1', TREBLE_TOP_Y);
+            endThickLine.setAttribute('x2', mEndX);
+            endThickLine.setAttribute('y2', BASS_BOTTOM_Y);
+            endThickLine.setAttribute('stroke', '#0f172a');
+            endThickLine.setAttribute('stroke-width', '3.5');
+            svg.appendChild(endThickLine);
+          }
+
+          // 绘制单只手的音符/和弦序列，并自动处理八分音符连杠 (Beaming)
+          const drawHandEvents = (events, clef, handType) => {
+            if (!events || events.length === 0) return;
+
+            const beatSlotWidth = (measureWidth - 32) / beatsPerMeasure;
+            const renderedMeta = [];
+
+            events.forEach((ev, evIdx) => {
+              const parsedList = ev.pitches.map(parsePitch).filter(Boolean);
+              if (parsedList.length === 0) return;
+
+              // 按音高从低到高排序
+              parsedList.sort((a, b) => a.diatonicStep - b.diatonicStep);
+
+              const cx = mStartX + 24 + ev.beat * beatSlotWidth;
+              const yList = parsedList.map(p => getNoteY(p.diatonicStep, clef));
+              const minY = Math.min(...yList); // 最高音对应的最小 Y
+              const maxY = Math.max(...yList); // 最低音对应的最大 Y
+              const avgStep = parsedList.reduce((acc, p) => acc + p.diatonicStep, 0) / parsedList.length;
+
+              const globalStartBeat = mGlobalIdx * beatsPerMeasure + ev.beat;
+              const globalEndBeat = globalStartBeat + ev.dur;
+
+              const g = document.createElementNS(svgNS, 'g');
+              g.setAttribute('id', `note-m${mGlobalIdx}-${handType}-${evIdx}`);
+              g.setAttribute('class', 'note-group');
+              g.setAttribute('data-cx', cx);
+              g.setAttribute('data-hand', handType);
+              g.setAttribute('data-start-beat', globalStartBeat);
+              g.setAttribute('data-end-beat', globalEndBeat);
+              g.setAttribute('data-pitches', parsedList.map(p => p.pitch).join(','));
+
+              // 点击音符/和弦试听
+              g.addEventListener('click', (e) => {
+                e.stopPropagation();
+                parsedList.forEach(p => {
+                  synth.playNote(p.pitch, Math.max(ev.dur * 0.55, 0.75), 0.82);
+                });
+                highlightSingleClickedEvent(g, handType, parsedList, ev.finger, mNumber1Based, ev.beat + 1);
+              });
+
+              // 1) 加线绘制 (Ledger lines)
+              parsedList.forEach(parsed => {
+                if (clef === 'treble') {
+                  for (let s = 28; s >= parsed.diatonicStep; s -= 2) {
+                    const ly = getNoteY(s, 'treble');
+                    const ledger = document.createElementNS(svgNS, 'line');
+                    ledger.setAttribute('x1', cx - 11);
+                    ledger.setAttribute('y1', ly);
+                    ledger.setAttribute('x2', cx + 11);
+                    ledger.setAttribute('y2', ly);
+                    ledger.setAttribute('stroke', '#1e293b');
+                    ledger.setAttribute('stroke-width', '1.4');
+                    ledger.setAttribute('class', 'ledger-line');
+                    g.appendChild(ledger);
+                  }
+                  for (let s = 40; s <= parsed.diatonicStep; s += 2) {
+                    const ly = getNoteY(s, 'treble');
+                    const ledger = document.createElementNS(svgNS, 'line');
+                    ledger.setAttribute('x1', cx - 11);
+                    ledger.setAttribute('y1', ly);
+                    ledger.setAttribute('x2', cx + 11);
+                    ledger.setAttribute('y2', ly);
+                    ledger.setAttribute('stroke', '#1e293b');
+                    ledger.setAttribute('stroke-width', '1.4');
+                    ledger.setAttribute('class', 'ledger-line');
+                    g.appendChild(ledger);
+                  }
+                } else {
+                  for (let s = 28; s <= parsed.diatonicStep; s += 2) {
+                    const ly = getNoteY(s, 'bass');
+                    const ledger = document.createElementNS(svgNS, 'line');
+                    ledger.setAttribute('x1', cx - 11);
+                    ledger.setAttribute('y1', ly);
+                    ledger.setAttribute('x2', cx + 11);
+                    ledger.setAttribute('y2', ly);
+                    ledger.setAttribute('stroke', '#1e293b');
+                    ledger.setAttribute('stroke-width', '1.4');
+                    ledger.setAttribute('class', 'ledger-line');
+                    g.appendChild(ledger);
+                  }
+                  for (let s = 16; s >= parsed.diatonicStep; s -= 2) {
+                    const ly = getNoteY(s, 'bass');
+                    const ledger = document.createElementNS(svgNS, 'line');
+                    ledger.setAttribute('x1', cx - 11);
+                    ledger.setAttribute('y1', ly);
+                    ledger.setAttribute('x2', cx + 11);
+                    ledger.setAttribute('y2', ly);
+                    ledger.setAttribute('stroke', '#1e293b');
+                    ledger.setAttribute('stroke-width', '1.4');
+                    ledger.setAttribute('class', 'ledger-line');
+                    g.appendChild(ledger);
+                  }
+                }
+              });
+
+              // 2) 绘制临时升降号 (# / b) 与所有符头 (支持双音和弦)
+              const isHollow = ev.dur >= 2;
+              const isWhole = ev.dur >= 4;
+              const isDotted = ev.dur === 1.5 || ev.dur === 3;
+
+              parsedList.forEach((parsed, pIdx) => {
+                const cy = yList[pIdx];
+
+                // 临时升降号
+                if (parsed.accidental) {
+                  const accText = document.createElementNS(svgNS, 'text');
+                  accText.setAttribute('x', cx - 14);
+                  accText.setAttribute('y', cy + 4.5);
+                  accText.setAttribute('font-size', '14');
+                  accText.setAttribute('font-weight', 'bold');
+                  accText.setAttribute('fill', '#0f172a');
+                  accText.setAttribute('class', 'note-accidental');
+                  accText.textContent = parsed.accidental === '#' ? '♯' : '♭';
+                  g.appendChild(accText);
+                }
+
+                // 符头
+                const head = document.createElementNS(svgNS, 'ellipse');
+                head.setAttribute('cx', cx);
+                head.setAttribute('cy', cy);
+                head.setAttribute('rx', isWhole ? '7.2' : '6.3');
+                head.setAttribute('ry', '4.6');
+                if (!isWhole) {
+                  head.setAttribute('transform', `rotate(-18 ${cx} ${cy})`);
+                }
+                head.setAttribute('fill', isHollow ? '#ffffff' : '#0f172a');
+                head.setAttribute('stroke', '#0f172a');
+                head.setAttribute('stroke-width', isHollow ? '1.9' : '1.1');
+                head.setAttribute('class', 'note-head');
+                g.appendChild(head);
+
+                // 附点 (Dotted note)
+                if (isDotted) {
+                  const dot = document.createElementNS(svgNS, 'circle');
+                  dot.setAttribute('cx', cx + 10.5);
+                  dot.setAttribute('cy', cy - 1.5);
+                  dot.setAttribute('r', '2.1');
+                  dot.setAttribute('fill', '#0f172a');
+                  dot.setAttribute('class', 'note-head');
+                  g.appendChild(dot);
+                }
+              });
+
+              // 3) 符干 (Stem)
+              const middleStep = clef === 'treble' ? 34 : 22;
+              const stemUp = avgStep < middleStep;
+              let stemX = cx;
+              let stemY1 = cy = stemUp ? maxY : minY;
+              let stemY2 = stemUp ? minY - 29 : maxY + 29;
+
+              if (!isWhole) {
+                stemX = stemUp ? cx + 5.7 : cx - 5.7;
+                const stem = document.createElementNS(svgNS, 'line');
+                stem.setAttribute('x1', stemX);
+                stem.setAttribute('y1', stemY1);
+                stem.setAttribute('x2', stemX);
+                stem.setAttribute('y2', stemY2);
+                stem.setAttribute('stroke', '#0f172a');
+                stem.setAttribute('stroke-width', '1.5');
+                stem.setAttribute('class', 'note-stem');
+                g.appendChild(stem);
+              }
+
+              // 4) 指法标记 (支持单音 "5" 或双音 "1/5")
+              if (state.showFingering && ev.finger) {
+                const fText = document.createElementNS(svgNS, 'text');
+                fText.setAttribute('x', cx);
+                const fingerY = handType === 'rh'
+                  ? Math.min(minY - 12, TREBLE_TOP_Y - 12)
+                  : Math.max(maxY + 21, BASS_BOTTOM_Y + 20);
+                fText.setAttribute('y', fingerY);
+                fText.setAttribute('text-anchor', 'middle');
+                fText.setAttribute('font-size', '10.5');
+                fText.setAttribute('font-weight', '700');
+                fText.setAttribute('fill', handType === 'rh' ? '#c2410c' : '#0369a1');
+                fText.textContent = ev.finger;
+                g.appendChild(fText);
+              }
+
+              // 5) 音名提示 (如 C4 或 E4/C5)
+              if (state.showNoteNames) {
+                const nText = document.createElementNS(svgNS, 'text');
+                nText.setAttribute('x', cx);
+                const labelY = handType === 'rh'
+                  ? TREBLE_BOTTOM_Y + 23
+                  : BASS_BOTTOM_Y + (state.showFingering ? 34 : 21);
+                nText.setAttribute('y', labelY);
+                nText.setAttribute('text-anchor', 'middle');
+                nText.setAttribute('font-size', parsedList.length > 1 ? '9.5' : '10');
+                nText.setAttribute('font-weight', '600');
+                nText.setAttribute('fill', '#475569');
+                nText.textContent = parsedList.map(p => p.pitch).join('/');
+                g.appendChild(nText);
+              }
+
+              // 点击热区
+              const hitArea = document.createElementNS(svgNS, 'rect');
+              hitArea.setAttribute('x', cx - 12);
+              hitArea.setAttribute('y', minY - 18);
+              hitArea.setAttribute('width', '24');
+              hitArea.setAttribute('height', (maxY - minY) + 36);
+              hitArea.setAttribute('fill', 'transparent');
+              g.appendChild(hitArea);
+
+              svg.appendChild(g);
+
+              renderedMeta.push({
+                ev,
+                g,
+                cx,
+                stemX,
+                stemY2,
+                stemUp,
+                isEighth: ev.dur === 0.5
+              });
+            });
+
+            // 6) 八分音符自动连杠 (Beaming) 或单独符尾绘制
+            for (let i = 0; i < renderedMeta.length; i++) {
+              const curr = renderedMeta[i];
+              if (!curr.isEighth) continue;
+
+              const next = renderedMeta[i + 1];
+              // 若相邻两个都是八分音符且位于同一拍组内（间距 <= 0.5 拍）
+              if (next && next.isEighth && Math.abs((next.ev.beat - curr.ev.beat) - 0.5) < 0.01 && Math.floor(curr.ev.beat) === Math.floor(next.ev.beat)) {
+                const beam = document.createElementNS(svgNS, 'line');
+                beam.setAttribute('x1', curr.stemX);
+                beam.setAttribute('y1', curr.stemY2);
+                beam.setAttribute('x2', next.stemX);
+                beam.setAttribute('y2', next.stemY2);
+                beam.setAttribute('stroke', '#0f172a');
+                beam.setAttribute('stroke-width', '3.2');
+                beam.setAttribute('stroke-linecap', 'round');
+                svg.appendChild(beam);
+                i++; // 已成对连杠，跳过下一个
+              } else {
+                // 孤立八分音符绘制经典弯钩符尾
+                const flag = document.createElementNS(svgNS, 'path');
+                const fx = curr.stemX;
+                const fy = curr.stemY2;
+                const d = curr.stemUp
+                  ? `M ${fx} ${fy} Q ${fx + 9} ${fy + 6}, ${fx + 7} ${fy + 16}`
+                  : `M ${fx} ${fy} Q ${fx + 9} ${fy - 6}, ${fx + 7} ${fy - 16}`;
+                flag.setAttribute('d', d);
+                flag.setAttribute('fill', 'none');
+                flag.setAttribute('stroke', '#0f172a');
+                flag.setAttribute('stroke-width', '1.8');
+                flag.setAttribute('stroke-linecap', 'round');
+                svg.appendChild(flag);
+              }
+            }
+          };
+
+          drawHandEvents(measure.rh, 'treble', 'rh');
+          drawHandEvents(measure.lh, 'bass', 'lh');
+        });
+
+        cardDiv.appendChild(svg);
+        container.appendChild(cardDiv);
+      }
+
+      renderFollowCursorVisual();
+    }
+
+    /**
+     * ============================================================================
+     * 6. 虚拟钢琴键盘渲染 (C3 ~ C6 三个完整八度，覆盖进阶高音旋律)
+     * ============================================================================
+     */
+    function renderPianoKeyboard() {
+      const kb = document.getElementById('pianoKeyboard');
+      kb.innerHTML = '';
+
+      const whiteNotes = [
+        'C3', 'D3', 'E3', 'F3', 'G3', 'A3', 'B3',
+        'C4', 'D4', 'E4', 'F4', 'G4', 'A4', 'B4',
+        'C5', 'D5', 'E5', 'F5', 'G5', 'A5', 'B5',
+        'C6'
+      ];
+      const blackKeys = [
+        { pitch: 'C#3', afterWhiteIdx: 0 },
+        { pitch: 'D#3', afterWhiteIdx: 1 },
+        { pitch: 'F#3', afterWhiteIdx: 3 },
+        { pitch: 'G#3', afterWhiteIdx: 4 },
+        { pitch: 'A#3', afterWhiteIdx: 5 },
+        { pitch: 'C#4', afterWhiteIdx: 7 },
+        { pitch: 'D#4', afterWhiteIdx: 8 },
+        { pitch: 'F#4', afterWhiteIdx: 10 },
+        { pitch: 'G#4', afterWhiteIdx: 11 },
+        { pitch: 'A#4', afterWhiteIdx: 12 },
+        { pitch: 'C#5', afterWhiteIdx: 14 },
+        { pitch: 'D#5', afterWhiteIdx: 15 },
+        { pitch: 'F#5', afterWhiteIdx: 17 },
+        { pitch: 'G#5', afterWhiteIdx: 18 },
+        { pitch: 'A#5', afterWhiteIdx: 19 }
+      ];
+
+      const whiteWidthPct = 100 / whiteNotes.length;
+
+      whiteNotes.forEach((pitch, idx) => {
+        const parsed = parsePitch(pitch);
+        const keyBtn = document.createElement('button');
+        keyBtn.type = 'button';
+        keyBtn.setAttribute('data-key-pitch', pitch);
+        keyBtn.style.left = `${idx * whiteWidthPct}%`;
+        keyBtn.style.width = `${whiteWidthPct}%`;
+        keyBtn.className = 'piano-key absolute top-0 h-full bg-white hover:bg-slate-50 border border-slate-300 rounded-b-lg flex flex-col justify-end items-center pb-1.5 shadow-sm transition-colors';
+
+        const isMiddleC = pitch === 'C4';
+        keyBtn.innerHTML = `
+          <span class="text-[11px] font-bold ${isMiddleC ? 'text-amber-700 bg-amber-100 px-1 rounded' : 'text-slate-700'}">${pitch}</span>
+          <span class="text-[9px] text-slate-400">${parsed.solfege}</span>
+        `;
+
+        keyBtn.addEventListener('click', () => {
+          synth.playNote(pitch, 0.75, 0.85);
+          const matched = handleMicPitchMatch(pitch, 'keyboard');
+          if (!matched) {
+            const targetItem = state.followSequence[state.cursorIndex];
+            const hint = targetItem ? `（当前游标期待：${targetItem.pitches.join('/')}）` : '';
+            updateLiveNoteBar(`键盘弹奏：${parsed.labelFull}${isMiddleC ? ' · 中央C' : ''} ${hint}`);
+            flashPianoKeys([pitch], 'rh');
+          }
+        });
+
+        kb.appendChild(keyBtn);
+      });
+
+      blackKeys.forEach(bk => {
+        const keyBtn = document.createElement('button');
+        keyBtn.type = 'button';
+        keyBtn.setAttribute('data-key-pitch', bk.pitch);
+        const leftPct = (bk.afterWhiteIdx + 0.68) * whiteWidthPct;
+        const widthPct = whiteWidthPct * 0.62;
+        keyBtn.style.left = `${leftPct}%`;
+        keyBtn.style.width = `${widthPct}%`;
+        keyBtn.className = 'piano-key absolute top-0 h-[58%] bg-slate-800 hover:bg-slate-700 border border-slate-950 rounded-b-md z-10 shadow-md transition-colors';
+
+        keyBtn.addEventListener('click', () => {
+          const parsed = parsePitch(bk.pitch);
+          synth.playNote(bk.pitch, 0.75, 0.85);
+          const matched = handleMicPitchMatch(bk.pitch, 'keyboard');
+          if (!matched) {
+            const targetItem = state.followSequence[state.cursorIndex];
+            const hint = targetItem ? `（当前游标期待：${targetItem.pitches.join('/')}）` : '';
+            updateLiveNoteBar(`键盘弹奏：${parsed.labelFull} ${hint}`);
+            flashPianoKeys([bk.pitch], 'rh');
+          }
+        });
+
+        kb.appendChild(keyBtn);
+      });
+    }
+
+    function clearHighlights() {
+      document.querySelectorAll('.note-group').forEach(el => {
+        el.classList.remove('active-rh', 'active-lh');
+      });
+      document.querySelectorAll('.piano-key').forEach(el => {
+        el.style.backgroundColor = '';
+      });
+      document.querySelectorAll('.measure-bg').forEach(el => {
+        el.classList.remove('active-measure');
+      });
+    }
+
+    function highlightPianoKey(pitch, hand) {
+      const keyEl = document.querySelector(`.piano-key[data-key-pitch="${pitch}"]`);
+      if (!keyEl) return;
+      keyEl.style.backgroundColor = hand === 'rh' ? '#fdba74' : '#7dd3fc';
+    }
+
+    function flashPianoKeys(pitches, hand) {
+      clearHighlights();
+      pitches.forEach(p => highlightPianoKey(p, hand));
+      setTimeout(() => {
+        if (!state.isPlaying) clearHighlights();
+      }, 450);
+    }
+
+    function highlightSingleClickedEvent(noteGroupEl, hand, parsedList, finger, measureNum, beatNum) {
+      if (state.isPlaying) stopPlayback(false);
+      clearHighlights();
+      noteGroupEl.classList.add(hand === 'rh' ? 'active-rh' : 'active-lh');
+      parsedList.forEach(p => highlightPianoKey(p.pitch, hand));
+
+      const handLabel = hand === 'rh' ? '右手' : '左手';
+      const notesDesc = parsedList.map(p => p.labelFull).join(' + ');
+      const fingerLabel = finger ? ` · 建议指法: ${finger}` : '';
+      updateLiveNoteBar(`单音/和弦核对 [第${measureNum}小节 第${beatNum}拍]：${handLabel} → ${notesDesc}${fingerLabel}`);
+      document.getElementById('liveMeasureBadge').textContent = `第 ${measureNum} / ${SONGS[state.currentSongIndex].measures.length} 小节`;
+    }
+
+    function updateLiveNoteBar(text) {
+      document.getElementById('liveNoteText').textContent = text;
+    }
+
+    /**
+     * ============================================================================
+     * 7. 0.5拍高精度多声部播放引擎 (支持八分音符、小节跳转、A-B循环、自动翻行)
+     * ============================================================================
+     */
+    function jumpToMeasure(measureIdx, autoPlay = false) {
+      const song = SONGS[state.currentSongIndex];
+      const clampedIdx = Math.max(0, Math.min(measureIdx, song.measures.length - 1));
+      const wasPlaying = state.isPlaying;
+
+      if (state.timerId) {
+        clearInterval(state.timerId);
+        state.timerId = null;
+      }
+      state.isPlaying = false;
+      state.currentHalfBeat = clampedIdx * song.beatsPerMeasure * 2;
+      document.getElementById('startMeasureSelect').value = String(clampedIdx + 1);
+      document.getElementById('liveMeasureBadge').textContent = `第 ${clampedIdx + 1} / ${song.measures.length} 小节`;
+
+      // 同步将麦克风跟谱游标定位到该小节的第一个期待音符
+      const seqIdx = state.followSequence.findIndex(item => item.measureIdx >= clampedIdx);
+      state.cursorIndex = seqIdx >= 0 ? seqIdx : 0;
+
+      clearHighlights();
+      const mBg = document.querySelector(`.measure-bg[data-measure-idx="${clampedIdx}"]`);
+      if (mBg) mBg.classList.add('active-measure');
+      renderFollowCursorVisual();
+
+      if (autoPlay || wasPlaying) {
+        startPlayback();
+      } else {
+        updatePlayButtonUI();
+        const nextItem = state.followSequence[state.cursorIndex];
+        updateLiveNoteBar(`已定位到第 ${clampedIdx + 1} 小节开头，当前游标期待：${nextItem ? nextItem.pitches.join('/') : 'E5'}`);
+      }
+    }
+
+    function stepPlayback() {
+      const song = SONGS[state.currentSongIndex];
+      const beatsPerMeasure = song.beatsPerMeasure;
+      const halfBeatsPerMeasure = beatsPerMeasure * 2;
+
+      // 计算有效起止边界（支持 A-B 区间循环）
+      const startMeasureIdx = state.loopEnabled ? Math.min(state.loopStartMeasure, state.loopEndMeasure) - 1 : 0;
+      const endMeasureIdx = state.loopEnabled ? Math.max(state.loopStartMeasure, state.loopEndMeasure) - 1 : song.measures.length - 1;
+      const startHalfBeat = startMeasureIdx * halfBeatsPerMeasure;
+      const endHalfBeatLimit = (endMeasureIdx + 1) * halfBeatsPerMeasure;
+
+      if (state.currentHalfBeat < startHalfBeat) {
+        state.currentHalfBeat = startHalfBeat;
+      }
+
+      if (state.currentHalfBeat >= endHalfBeatLimit) {
+        if (state.loopEnabled) {
+          state.currentHalfBeat = startHalfBeat;
+        } else {
+          stopPlayback(true);
+          updateLiveNoteBar('全曲 24 小节演奏完成！您可以点击任意小节分段重练，或开启 A-B 循环攻克难点。');
+          return;
+        }
+      }
+
+      const currentBeat = state.currentHalfBeat * 0.5;
+      const measureIdx = Math.floor(currentBeat / beatsPerMeasure);
+      const beatInMeasure = Number((currentBeat % beatsPerMeasure).toFixed(2));
+      const measure = song.measures[measureIdx];
+      const beatDurationSec = 60 / state.tempo;
+
+      // 节拍器视觉与听觉触发（仅在整拍 0, 1, 2, 3 时触发）
+      if (Number.isInteger(beatInMeasure)) {
+        const beatInt = Math.floor(beatInMeasure);
+        if (state.metronomeOn) {
+          synth.playMetronomeClick(beatInt === 0);
+        }
+        updateBeatDots(beatInt, beatsPerMeasure);
+      }
+
+      clearHighlights();
+
+      // 高亮当前活跃小节背景
+      const activeMeasureBg = document.querySelector(`.measure-bg[data-measure-idx="${measureIdx}"]`);
+      if (activeMeasureBg) activeMeasureBg.classList.add('active-measure');
+
+      // 自动平滑滚动当前五线谱行入视野
+      if (state.autoScroll && beatInMeasure === 0) {
+        const lineIdx = Math.floor(measureIdx / (song.measuresPerLine || 4));
+        const lineEl = document.getElementById(`staff-line-${lineIdx}`);
+        if (lineEl) {
+          lineEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
+
+      // 1) 触发当前时刻开始的音符或和弦发声
+      if (state.handMode === 'both' || state.handMode === 'rh') {
+        measure.rh.filter(ev => Math.abs(ev.beat - beatInMeasure) < 0.01).forEach(ev => {
+          ev.pitches.forEach(p => {
+            synth.playNote(p, ev.dur * beatDurationSec * 0.96, 0.84);
+          });
+        });
+      }
+
+      if (state.handMode === 'both' || state.handMode === 'lh') {
+        measure.lh.filter(ev => Math.abs(ev.beat - beatInMeasure) < 0.01).forEach(ev => {
+          ev.pitches.forEach(p => {
+            synth.playNote(p, ev.dur * beatDurationSec * 0.96, 0.62);
+          });
+        });
+      }
+
+      // 2) 高亮所有正在延音的音符与对应钢琴键
+      let rhActiveText = '';
+      let lhActiveText = '';
+
+      document.querySelectorAll('.note-group').forEach(el => {
+        const hand = el.getAttribute('data-hand');
+        const start = parseFloat(el.getAttribute('data-start-beat'));
+        const end = parseFloat(el.getAttribute('data-end-beat'));
+        const pitches = el.getAttribute('data-pitches').split(',');
+
+        if (currentBeat >= start - 0.01 && currentBeat < end - 0.01) {
+          if (hand === 'rh' && (state.handMode === 'both' || state.handMode === 'rh')) {
+            el.classList.add('active-rh');
+            pitches.forEach(p => highlightPianoKey(p, 'rh'));
+            rhActiveText = `右手: ${pitches.join('+')}`;
+          }
+          if (hand === 'lh' && (state.handMode === 'both' || state.handMode === 'lh')) {
+            el.classList.add('active-lh');
+            pitches.forEach(p => highlightPianoKey(p, 'lh'));
+            lhActiveText = `左手: ${pitches.join('+')}`;
+          }
+        }
+      });
+
+      document.getElementById('liveMeasureBadge').textContent = `第 ${measureIdx + 1} / ${song.measures.length} 小节`;
+      const statusParts = [`第 ${measureIdx + 1} 小节 · 第 ${Math.floor(beatInMeasure) + 1} 拍`];
+      if (rhActiveText) statusParts.push(rhActiveText);
+      if (lhActiveText) statusParts.push(lhActiveText);
+      updateLiveNoteBar(statusParts.join('  |  '));
+
+      state.currentHalfBeat++;
+    }
+
+    function updateBeatDots(activeBeatIdx, totalBeats) {
+      const dots = document.querySelectorAll('#beatDots .beat-dot');
+      dots.forEach((dot, idx) => {
+        if (idx >= totalBeats) {
+          dot.style.display = 'none';
+        } else {
+          dot.style.display = 'inline-block';
+          if (idx === activeBeatIdx) {
+            dot.className = idx === 0
+              ? 'beat-dot w-2.5 h-2.5 rounded-full bg-amber-500 scale-125 transition-transform'
+              : 'beat-dot w-2.5 h-2.5 rounded-full bg-blue-600 scale-110 transition-transform';
+          } else {
+            dot.className = 'beat-dot w-2.5 h-2.5 rounded-full bg-slate-300 transition-colors';
+          }
+        }
+      });
+    }
+
+    function startPlayback() {
+      if (state.isPlaying) {
+        pausePlayback();
+        return;
+      }
+      synth.ensureContext();
+      state.isPlaying = true;
+      updatePlayButtonUI();
+
+      stepPlayback();
+      const halfBeatIntervalMs = (60 / state.tempo) * 500;
+      state.timerId = setInterval(stepPlayback, halfBeatIntervalMs);
+    }
+
+    function pausePlayback() {
+      state.isPlaying = false;
+      if (state.timerId) {
+        clearInterval(state.timerId);
+        state.timerId = null;
+      }
+      updatePlayButtonUI();
+      updateLiveNoteBar('已暂停：按“继续播放”从当前位置继续，或点击谱面任意音符核对');
+    }
+
+    function stopPlayback(resetToLoopOrStart = true) {
+      state.isPlaying = false;
+      if (state.timerId) {
+        clearInterval(state.timerId);
+        state.timerId = null;
+      }
+      if (resetToLoopOrStart) {
+        const song = SONGS[state.currentSongIndex];
+        const startM = state.loopEnabled ? Math.min(state.loopStartMeasure, state.loopEndMeasure) - 1 : 0;
+        state.currentHalfBeat = startM * song.beatsPerMeasure * 2;
+        document.getElementById('startMeasureSelect').value = String(startM + 1);
+        document.getElementById('liveMeasureBadge').textContent = `第 ${startM + 1} / ${song.measures.length} 小节`;
+      }
+      clearHighlights();
+      updateBeatDots(-1, SONGS[state.currentSongIndex].beatsPerMeasure);
+      updatePlayButtonUI();
+    }
+
+    function updatePlayButtonUI() {
+      const btnText = document.getElementById('btnPlayText');
+      const padLabel = document.getElementById('padPlayPauseLabel');
+      const iconPlay = document.getElementById('iconPlay');
+      if (state.isPlaying) {
+        btnText.textContent = '暂停播放';
+        if (padLabel) padLabel.textContent = '暂停';
+        iconPlay.innerHTML = '<path fill-rule="evenodd" d="M6 4a1 1 0 011 1v10a1 1 0 11-2 0V5a1 1 0 011-1zm8 0a1 1 0 011 1v10a1 1 0 11-2 0V5a1 1 0 011-1z" clip-rule="evenodd"/>';
+      } else {
+        const nextText = state.currentHalfBeat > 0 ? '继续播放' : '开始播放';
+        btnText.textContent = nextText;
+        if (padLabel) padLabel.textContent = state.currentHalfBeat > 0 ? '继续' : '播放';
+        iconPlay.innerHTML = '<path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z"/>';
+      }
+    }
+
+    /**
+     * 同步速度滑块、显示文本与正在播放中的定时器间隔
+     */
+    function setTempo(newTempo) {
+      const clamped = Math.max(40, Math.min(130, Math.round(newTempo)));
+      state.tempo = clamped;
+      const slider = document.getElementById('tempoSlider');
+      if (slider) slider.value = String(clamped);
+      document.getElementById('tempoValue').textContent = `${clamped} BPM`;
+      if (state.isPlaying) {
+        clearInterval(state.timerId);
+        state.timerId = setInterval(stepPlayback, (60 / state.tempo) * 500);
+      }
+    }
+
+    /**
+     * 切换 A-B 区间循环状态（供复选框、平板快捷按钮与快捷键 L 统一调用）
+     */
+    function toggleLoopMode(forceState = null) {
+      const nextEnabled = typeof forceState === 'boolean' ? forceState : !state.loopEnabled;
+      state.loopEnabled = nextEnabled;
+      const checkbox = document.getElementById('toggleLoop');
+      if (checkbox) checkbox.checked = nextEnabled;
+
+      const padLoopBtn = document.getElementById('padQuickLoop');
+      const padLoopLabel = document.getElementById('padQuickLoopLabel');
+      if (padLoopBtn && padLoopLabel) {
+        if (nextEnabled) {
+          padLoopBtn.className = 'min-h-[50px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-bold text-sm flex items-center justify-center gap-1 shadow transition';
+          padLoopLabel.textContent = `循环: ${Math.min(state.loopStartMeasure, state.loopEndMeasure)}-${Math.max(state.loopStartMeasure, state.loopEndMeasure)}`;
+        } else {
+          padLoopBtn.className = 'min-h-[50px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-100 font-semibold text-sm flex items-center justify-center gap-1 border border-slate-700 transition';
+          padLoopLabel.textContent = '循环: 关';
+        }
+      }
+
+      renderSheetMusic();
+      if (nextEnabled) {
+        const startM = Math.min(state.loopStartMeasure, state.loopEndMeasure);
+        const endM = Math.max(state.loopStartMeasure, state.loopEndMeasure);
+        jumpToMeasure(startM - 1, false);
+        updateLiveNoteBar(`已开启 A-B 循环：将在第 ${startM} 至 ${endM} 小节之间重复播放`);
+      } else {
+        updateLiveNoteBar('已关闭 A-B 区间循环');
+      }
+    }
+
+    /**
+     * 跳转到上一小节或下一小节
+     */
+    function stepMeasure(delta) {
+      const song = SONGS[state.currentSongIndex];
+      const beatsPerMeasure = song.beatsPerMeasure;
+      const currentBeat = state.currentHalfBeat * 0.5;
+      const currentMeasureIdx = Math.floor(currentBeat / beatsPerMeasure);
+      const targetIdx = Math.max(0, Math.min(song.measures.length - 1, currentMeasureIdx + delta));
+      jumpToMeasure(targetIdx, state.isPlaying);
+    }
+
+    /**
+     * 平板 Tap Tempo 测速：连续点击 2 次以上按平均间隔计算 BPM
+     */
+    function handleTapTempo() {
+      const now = performance.now();
+      state.tapTimestamps = state.tapTimestamps.filter(t => now - t < 2500);
+      state.tapTimestamps.push(now);
+
+      if (state.tapTimestamps.length >= 2) {
+        let totalInterval = 0;
+        for (let i = 1; i < state.tapTimestamps.length; i++) {
+          totalInterval += state.tapTimestamps[i] - state.tapTimestamps[i - 1];
+        }
+        const avgMs = totalInterval / (state.tapTimestamps.length - 1);
+        const bpm = 60000 / avgMs;
+        setTempo(bpm);
+        updateLiveNoteBar(`Tap 测速已更新为 ${Math.round(Math.max(40, Math.min(130, bpm)))} BPM`);
+      } else {
+        updateLiveNoteBar('请再点按一次“Tap 测速”以计算当前节拍速度');
+      }
+    }
+
+    /**
+     * 外接键盘/键盘保护套快捷键处理（避免在下拉框/输入框中误触发）
+     */
+    function handleExternalKeyboard(e) {
+      const activeTag = document.activeElement ? document.activeElement.tagName : '';
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(activeTag)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        startPlayback();
+      } else if (e.key === 'Escape' || e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        stopPlayback(true);
+        updateLiveNoteBar('快捷键触发：已停止并回到起始小节');
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepMeasure(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepMeasure(1);
+      } else if (e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        toggleLoopMode();
+      } else if (e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        const metroCheckbox = document.getElementById('toggleMetronome');
+        metroCheckbox.checked = !metroCheckbox.checked;
+        state.metronomeOn = metroCheckbox.checked;
+        updateLiveNoteBar(`快捷键触发：节拍器已${state.metronomeOn ? '开启' : '关闭'}`);
+      }
+    }
+
+    /**
+     * ============================================================================
+     * 8. UI 初始化与事件绑定
+     * ============================================================================
+     */
+    function populateMeasureSelectors() {
+      const song = SONGS[state.currentSongIndex];
+      const total = song.measures.length;
+      const startSel = document.getElementById('startMeasureSelect');
+      const loopASel = document.getElementById('loopStartSelect');
+      const loopBSel = document.getElementById('loopEndSelect');
+
+      [startSel, loopASel, loopBSel].forEach(sel => sel.innerHTML = '');
+
+      for (let i = 1; i <= total; i++) {
+        startSel.add(new Option(`第 ${i} 小节`, String(i)));
+        loopASel.add(new Option(`${i}`, String(i)));
+        loopBSel.add(new Option(`${i}`, String(i)));
+      }
+
+      state.loopStartMeasure = 1;
+      state.loopEndMeasure = Math.min(4, total);
+      startSel.value = '1';
+      loopASel.value = '1';
+      loopBSel.value = String(state.loopEndMeasure);
+      updateBeatDots(-1, song.beatsPerMeasure);
+    }
+
+    function renderSongSelector() {
+      const container = document.getElementById('songSelector');
+      container.innerHTML = '';
+
+      SONGS.forEach((song, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isActive = idx === state.currentSongIndex;
+        btn.className = isActive
+          ? 'px-3 py-1.5 rounded-xl bg-blue-700 text-white text-xs sm:text-sm font-semibold shadow-sm transition'
+          : 'px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-800 text-xs sm:text-sm font-medium transition';
+        btn.textContent = song.title;
+
+        btn.addEventListener('click', () => {
+          stopPlayback(true);
+          state.currentSongIndex = idx;
+          state.tempo = song.defaultTempo;
+          document.getElementById('tempoSlider').value = state.tempo;
+          document.getElementById('tempoValue').textContent = `${state.tempo} BPM`;
+          populateMeasureSelectors();
+          renderSongSelector();
+          renderSheetMusic();
+          updateLiveNoteBar(`已切换曲目：${song.title}（共 ${song.measures.length} 小节）· 点击任意音符或小节开始练习`);
+        });
+
+        container.appendChild(btn);
+      });
+    }
+
+    function initApp() {
+      populateMeasureSelectors();
+      renderSongSelector();
+      renderSheetMusic();
+      renderPianoKeyboard();
+
+      document.getElementById('btnPlay').addEventListener('click', startPlayback);
+      document.getElementById('btnStop').addEventListener('click', () => {
+        stopPlayback(true);
+        updateLiveNoteBar('已停止并回到起始小节开头');
+      });
+
+      // 分手模式切换
+      document.querySelectorAll('.hand-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.handMode = btn.getAttribute('data-hand');
+          document.querySelectorAll('.hand-btn').forEach(b => {
+            b.className = 'hand-btn px-2.5 py-1 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-900 transition';
+          });
+          btn.className = 'hand-btn px-2.5 py-1 rounded-lg text-xs sm:text-sm font-semibold bg-white text-blue-700 shadow-sm transition';
+        });
+      });
+
+      // 速度滑块调整
+      const tempoSlider = document.getElementById('tempoSlider');
+      tempoSlider.addEventListener('input', (e) => {
+        setTempo(parseInt(e.target.value, 10));
+      });
+
+      // 平板快捷操作栏事件绑定
+      document.getElementById('padPlayPause').addEventListener('click', startPlayback);
+      document.getElementById('padStopReset').addEventListener('click', () => {
+        stopPlayback(true);
+        updateLiveNoteBar('已停止并回到起始小节开头');
+      });
+      document.getElementById('padPrevMeasure').addEventListener('click', () => stepMeasure(-1));
+      document.getElementById('padNextMeasure').addEventListener('click', () => stepMeasure(1));
+      document.getElementById('padTempoMinus').addEventListener('click', () => setTempo(state.tempo - 5));
+      document.getElementById('padTempoPlus').addEventListener('click', () => setTempo(state.tempo + 5));
+      document.getElementById('padTapTempo').addEventListener('click', handleTapTempo);
+      document.getElementById('padQuickLoop').addEventListener('click', () => toggleLoopMode());
+
+      // 外接键盘/键盘套快捷键监听
+      window.addEventListener('keydown', handleExternalKeyboard);
+
+      // 节拍器开关
+      document.getElementById('toggleMetronome').addEventListener('change', (e) => {
+        state.metronomeOn = e.target.checked;
+      });
+
+      // 起播小节下拉框
+      document.getElementById('startMeasureSelect').addEventListener('change', (e) => {
+        const mIdx = parseInt(e.target.value, 10) - 1;
+        jumpToMeasure(mIdx, false);
+      });
+
+      // A-B 区间循环开关与范围
+      document.getElementById('toggleLoop').addEventListener('change', (e) => {
+        toggleLoopMode(e.target.checked);
+      });
+
+      document.getElementById('loopStartSelect').addEventListener('change', (e) => {
+        state.loopStartMeasure = parseInt(e.target.value, 10);
+        if (state.loopEnabled) {
+          toggleLoopMode(true);
+        }
+      });
+
+      document.getElementById('loopEndSelect').addEventListener('change', (e) => {
+        state.loopEndMeasure = parseInt(e.target.value, 10);
+        if (state.loopEnabled) {
+          toggleLoopMode(true);
+        }
+      });
+
+      // 识谱辅助开关
+      document.getElementById('toggleNoteNames').addEventListener('change', (e) => {
+        state.showNoteNames = e.target.checked;
+        renderSheetMusic();
+      });
+
+      document.getElementById('toggleFingering').addEventListener('change', (e) => {
+        state.showFingering = e.target.checked;
+        renderSheetMusic();
+      });
+
+      document.getElementById('toggleAutoScroll').addEventListener('change', (e) => {
+        state.autoScroll = e.target.checked;
+      });
+
+      // 🎤 麦克风跟谱开关
+      document.getElementById('btnMicFollow').addEventListener('click', async () => {
+        const btn = document.getElementById('btnMicFollow');
+        const label = document.getElementById('btnMicFollowText');
+        const statusBox = document.getElementById('micStatusBox');
+
+        if (!state.micFollowEnabled) {
+          if (state.isPlaying) pausePlayback();
+          const ok = await micDetector.start();
+          if (!ok) return;
+
+          state.micFollowEnabled = true;
+          btn.className = 'px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-semibold text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition';
+          label.textContent = '麦克风跟谱: 开';
+          statusBox.classList.remove('hidden');
+          statusBox.classList.add('flex');
+
+          renderFollowCursorVisual();
+          const nextItem = state.followSequence[state.cursorIndex];
+          updateLiveNoteBar(`🎤 麦克风跟谱已开启！请弹奏第 ${nextItem ? nextItem.measureIdx + 1 : 1} 小节的 ${nextItem ? nextItem.pitches.join('/') : 'E5'}`);
+        } else {
+          micDetector.stop();
+          state.micFollowEnabled = false;
+          btn.className = 'px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-semibold text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition';
+          label.textContent = '麦克风跟谱: 关';
+          statusBox.classList.add('hidden');
+          statusBox.classList.remove('flex');
+          renderFollowCursorVisual();
+          updateLiveNoteBar('麦克风跟谱已关闭');
+        }
+      });
+
+      // 重置跟谱游标到第1小节开头
+      document.getElementById('btnResetCursor').addEventListener('click', () => {
+        state.cursorIndex = 0;
+        clearHighlights();
+        renderFollowCursorVisual();
+        const firstItem = state.followSequence[0];
+        updateLiveNoteBar(`跟谱游标已重置回第 1 小节开头，请弹奏 ${firstItem ? firstItem.pitches.join('/') : 'E5'}`);
+      });
+
+      // 支持 USB / 蓝牙 MIDI 键盘连接 Galaxy Tab 直接推进游标
+      if (navigator.requestMIDIAccess) {
+        navigator.requestMIDIAccess().then((midiAccess) => {
+          const bindInputs = () => {
+            midiAccess.inputs.forEach((input) => {
+              input.onmidimessage = (msg) => {
+                const [status, midiNote, velocity] = msg.data;
+                if ((status & 0xf0) === 0x90 && velocity > 0) {
+                  const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+                  const pitchName = `${names[midiNote % 12]}${Math.floor(midiNote / 12) - 1}`;
+                  synth.playNote(pitchName, 0.75, Math.min(1, velocity / 110));
+                  handleMicPitchMatch(pitchName, 'midi');
+                }
+              };
+            });
+          };
+          bindInputs();
+          midiAccess.onstatechange = bindInputs;
+        }).catch(() => {});
+      }
+
+      // 音量门限滑块调节
+      document.getElementById('micGateSlider').addEventListener('input', (e) => {
+        const val = parseInt(e.target.value, 10);
+        document.getElementById('micGateValue').textContent = `${val}%`;
+        micDetector.setThreshold(val);
+      });
+    }
+
+    window.addEventListener('DOMContentLoaded', initApp);
+  </script>
+</body>
+</html>
