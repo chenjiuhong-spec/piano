@@ -123,6 +123,52 @@
     return TYPES.find(t => beats >= TYPE_BEATS[t] - 0.001) || '64th';
   }
 
+  /**
+   * 识谱引擎有时会把谱面上方的连线、指法误认成 8va，使整行升高八度。
+   * 比较该段与前后音的衔接：按谱面原位更连贯时，判定为误识别并还原。返回被还原的小节区间（从 0 起）。
+   */
+  function undoFalseOctaveShifts(measures, shifts) {
+    const before = (a, b) => a.measure < b.measure || (a.measure === b.measure && a.on < b.on - 0.001);
+    const merged = [];
+    shifts.forEach(s => {
+      // 跨行的同一段 8va 会逐行重复标记，先合并
+      const last = merged.filter(x => x.staff === s.staff).pop();
+      const touches = last && last.octaves === s.octaves
+        && !measures.slice(Math.min(last.to.measure, measures.length), s.from.measure + 1).some((m, k) => m.notes.some(n => {
+          const at = { measure: last.to.measure + k, on: n.on };
+          return n.staff === s.staff && !before(at, last.to) && before(at, s.from);
+        }));
+      if (touches) last.to = s.to;
+      else merged.push({ ...s });
+    });
+
+    const undone = [];
+    merged.forEach(({ staff, octaves, from, to }) => {
+      // 每个时刻取最高音代表旋律
+      const line = [];
+      measures.forEach((m, measure) => {
+        const tops = new Map();
+        m.notes.filter(n => n.staff === staff).forEach(n => tops.set(n.on, Math.max(tops.get(n.on) ?? -Infinity, n.midi)));
+        [...tops].sort((a, b) => a[0] - b[0]).forEach(([on, midi]) => line.push({ measure, on, midi }));
+      });
+      const inside = x => !before(x, from) && before(x, to);
+      const first = line.findIndex(inside);
+      if (first < 0) return;
+      let last = first;
+      while (last + 1 < line.length && inside(line[last + 1])) last++;
+      const leap = lift => (first > 0 ? Math.abs(line[first].midi - lift - line[first - 1].midi) : 0)
+        + (last + 1 < line.length ? Math.abs(line[last].midi - lift - line[last + 1].midi) : 0);
+      if (leap(octaves * 12) >= leap(0)) return;
+      measures.forEach((m, measure) => m.notes.forEach(n => {
+        if (n.staff !== staff || !inside({ measure, on: n.on })) return;
+        n.midi -= octaves * 12;
+        n.name = n.name.replace(/\d+$/, o => String(Number(o) - octaves));
+      }));
+      undone.push([line[first].measure, line[last].measure]);
+    });
+    return undone;
+  }
+
   function readPart(part) {
     let divisions = 1;
     let nominal = 4;
@@ -130,7 +176,9 @@
     let firstTime = null;
     let tempo = null;
     const clefs = {};
-    const measures = [...part.children].filter(c => c.tagName === 'measure').map(measureEl => {
+    const shifts = []; // 8va / 8vb 的起止
+    const openShifts = new Map();
+    const measures = [...part.children].filter(c => c.tagName === 'measure').map((measureEl, measureIdx) => {
       let cursor = 0;
       let last = 0;
       let len = 0;
@@ -180,12 +228,26 @@
             });
           }
         }
+        const shift = el.tagName === 'direction' ? el.querySelector('octave-shift') : null;
+        if (shift) {
+          const staff = text(el, 'staff') || '1';
+          const at = { measure: measureIdx, on: cursor };
+          const running = openShifts.get(staff);
+          if (running) { running.to = at; openShifts.delete(staff); }
+          const type = shift.getAttribute('type');
+          if (type === 'down' || type === 'up') {
+            const octaves = (shift.getAttribute('size') === '15' ? 2 : 1) * (type === 'down' ? 1 : -1);
+            const started = { staff, octaves, from: at, to: { measure: Infinity, on: 0 } };
+            shifts.push(started);
+            openShifts.set(staff, started);
+          }
+        }
         const sound = el.tagName === 'sound' ? el : el.querySelector?.('sound[tempo]');
         if (sound?.getAttribute('tempo') && tempo === null) tempo = parseFloat(sound.getAttribute('tempo'));
       }
       return { notes, len, nominal, time, repeats };
     });
-    return { measures, clefs, tempo, time: firstTime || time, staves: new Set(measures.flatMap(m => m.notes.map(n => n.staff))) };
+    return { measures, shifts, clefs, tempo, time: firstTime || time, staves: new Set(measures.flatMap(m => m.notes.map(n => n.staff))) };
   }
 
   /** 选出左右手：优先两行谱的钢琴声部，其次两个单行声部，最后单行谱 */
@@ -197,7 +259,7 @@
     return { main: parts[0], tag: () => hand, other: null, skipped: 0 };
   }
 
-  function convertMusicXml(xml, { id, title }) {
+  function convertMusicXml(xml, { id, title, source }) {
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     if (doc.querySelector('parsererror') || doc.documentElement.tagName !== 'score-partwise') {
       throw new Error('不是有效的 MusicXML 文件（需要 score-partwise 格式）');
@@ -205,6 +267,8 @@
     const parts = [...doc.documentElement.children].filter(c => c.tagName === 'part').map(readPart);
     if (!parts.some(p => p.staves.size)) throw new Error('没有识别到任何音符');
     const { main, tag, other, skipped } = pickHands(parts);
+    // 直接导入的 MusicXML 视为已校对，保留其中的 8va
+    const undone = source === 'xml' ? [] : [main, other].filter(Boolean).flatMap(p => undoFalseOctaveShifts(p.measures, p.shifts));
 
     // 合并两个声部，并把超出拍号的小节拆开，保证所有音符都能播放
     const raw = [];
@@ -307,6 +371,7 @@
 
     const [top, bottom] = main.time;
     const warnings = [];
+    undone.forEach(([a, b]) => warnings.push(`第 ${a + 1}${b > a ? `–${b + 1}` : ''} 小节被误识别为移动八度（8va），已自动还原到谱面音高`));
     if (suspects.length) warnings.push(`第 ${suspects.slice(0, 12).join('、')}${suspects.length > 12 ? ' 等' : ''} 小节的拍数与拍号不符，可能识别有误，请对照原谱`);
     if (parts.some(p => p.measures.some(m => m.repeats))) warnings.push('乐谱中有反复记号，播放时只按顺序弹一遍');
     if (skipped > 0) warnings.push('乐谱包含钢琴以外的声部，只导入了左右手');
@@ -412,7 +477,7 @@
       throw new Error('识谱需要通过网址打开本页（如 GitHub Pages），直接双击 index.html 时无法使用。');
     }
     onEngineProgress = ({ step, done, total }) => {
-      if (step === 'pages') show(`正在识别：已完成 ${done} / ${total} 页`, done / total);
+      if (step === 'pages') show(done < total ? `正在识别第 ${done + 1} 页，共 ${total} 页…` : '识别完成，正在按页序合并…', done / total);
     };
     if (!reader) {
       show('正在加载识谱引擎…', 0);
@@ -430,12 +495,13 @@
           })
         });
       } catch (error) {
-        if (error.kind === 'model' && 'caches' in window) await caches.delete(MODEL_CACHE).catch(() => {});
+        // 只有模型文件本身损坏时才清除缓存，避免无谓地重新下载
+        if (/not the expected one|can't be started/.test(error.message) && 'caches' in window) await caches.delete(MODEL_CACHE).catch(() => {});
         throw error;
       }
       signal.throwIfAborted();
     }
-    show(`正在识别：共 ${files.length} 个文件，每页可能需要几十秒…`, 0);
+    show(`正在识别第 1 页（共 ${files.length} 个文件），每页可能需要几十秒…`, 0);
     return reader.read(files, { signal });
   }
 
@@ -443,9 +509,23 @@
     'no-music': '没有在照片中找到五线谱。请拍得更正、更清晰，并让整页乐谱入镜。',
     unreadable: '有照片无法打开。请使用 JPG、PNG 或 WebP 格式（iPhone 的 HEIC 照片需先转为 JPG）。',
     'too-large': '文件太大，请减少页数或缩小照片。',
-    model: '识谱模型加载失败，请检查网络后重试。',
     memory: '浏览器内存不足。请关闭其它标签页，或一次少传几页。'
   };
+
+  /** 把失败原因说清楚：网站服务断开、模型下载失败、模型损坏是三种不同的情况 */
+  function explain(error) {
+    const detail = error.message || String(error);
+    if (/could not start|dynamically imported module|Importing a module script/i.test(detail)) {
+      return ['127.0.0.1', 'localhost'].includes(location.hostname)
+        ? '识谱程序无法启动：本机的网站服务已停止。请双击项目文件夹里的 start.bat 重新启动，再刷新本页。'
+        : '识谱程序无法启动：无法从网站读取程序文件。请检查网络并刷新本页后重试。';
+    }
+    if (/not the expected one|can't be started/.test(detail)) {
+      return `识谱模型无法使用，已清除本机缓存，请重试（会重新下载约 175 MB）。\n详细原因：${detail}`;
+    }
+    if (error.kind === 'model') return `识谱模型下载失败，请检查能否访问 huggingface.co，然后重试。\n详细原因：${detail}`;
+    return FAILURES[error.kind] || `识别失败：${detail}`;
+  }
 
   /* ==========================================================================
    * 5. 导入界面
@@ -467,6 +547,7 @@
         <input type="file" data-id="shootInput" accept="image/*" capture="environment" class="hidden">
         <input type="file" data-id="xmlInput" accept=".musicxml,.xml" class="hidden">
       </div>
+      <p data-id="orderHint" class="hidden rounded-xl bg-amber-50 text-amber-900 px-3 py-2">请确认下面的页序与乐谱一致，识别会严格按“第 1 页、第 2 页…”的顺序进行。顺序不对时，用 ← → 调整。</p>
       <ol data-id="pages" class="grid grid-cols-2 sm:grid-cols-4 gap-3"></ol>
       <div data-id="ready" class="hidden flex flex-wrap items-center gap-2">
         <input type="text" data-id="title" maxlength="40" placeholder="曲名（可不填）" class="flex-1 min-w-[10rem] border border-slate-300 rounded-xl px-3 py-2">
@@ -526,8 +607,11 @@
       const item = document.createElement('li');
       item.className = 'border border-slate-200 rounded-xl p-2 space-y-1.5 text-center';
       const label = document.createElement('div');
-      label.className = 'text-xs font-semibold';
+      label.className = 'inline-block px-2 py-0.5 rounded-full bg-blue-700 text-white text-sm font-bold';
       label.textContent = `第 ${i + 1} 页`;
+      const fileName = document.createElement('div');
+      fileName.className = 'text-[11px] text-slate-500 truncate';
+      fileName.textContent = fileName.title = page.file.name;
       let preview;
       if (page.file.type === 'application/pdf') {
         preview = document.createElement('div');
@@ -546,15 +630,38 @@
         button('→', '后移一页', () => swap(i + 1), i === pages.length - 1 || Boolean(job)),
         button('✕', '移除这一页', () => { URL.revokeObjectURL(page.url); pages.splice(i, 1); renderPages(); }, Boolean(job))
       );
-      item.append(label, preview, tools);
+      item.append(label, preview, fileName, tools);
       return item;
     }));
     toggle(ui.ready, pages.length > 0 && !job);
+    toggle(ui.orderHint, pages.length > 1 && !job);
+  }
+
+  /**
+   * 一次多选时，系统给出的文件顺序不一定是页码顺序（Windows 常把最后点选的排在最前），需要重新排序：
+   *   1. 文件名只有编号不同（IMG_0001、第2页、scan (3)…）→ 按编号，10 排在 2 之后
+   *   2. 否则按拍摄/保存时间；时间也相同则保持原顺序
+   */
+  function inPageOrder(files) {
+    const numerals = '零一二三四五六七八九';
+    const chineseToNumber = t => {
+      if (!t.includes('十')) return [...t].map(ch => numerals.indexOf(ch)).join('');
+      const [tens, ones] = t.split('十');
+      return String((tens ? numerals.indexOf(tens) : 1) * 10 + (ones ? numerals.indexOf(ones) : 0));
+    };
+    const nameOf = file => file.name.replace(/\.[^.]+$/, '').toLowerCase()
+      .replace(/第([零一二三四五六七八九十]+)/g, (_, t) => `第${chineseToNumber(t)}`);
+    const pattern = file => nameOf(file).replace(/\s*\(\d+\)$/, '').replace(/\d+/g, '#');
+    const names = new Set(files.map(nameOf));
+    if (names.size === files.length && new Set(files.map(pattern)).size === 1) {
+      return [...files].sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'en', { numeric: true }));
+    }
+    return [...files].sort((a, b) => a.lastModified - b.lastModified);
   }
 
   function addPages(files) {
     if (!files.length) return;
-    pages.push(...files.map(file => ({ file, url: URL.createObjectURL(file) })));
+    pages.push(...inPageOrder(files).map(file => ({ file, url: URL.createObjectURL(file) })));
     say('');
     renderPages();
   }
@@ -610,8 +717,8 @@
     return { song, warnings };
   }
 
-  async function finishImport(xml, title, notes = []) {
-    const record = { id: `import-${Date.now()}`, title: title || `导入乐谱 ${importedSongs().length + 1}`, xml, createdAt: Date.now() };
+  async function finishImport(xml, title, source, notes = []) {
+    const record = { id: `import-${Date.now()}`, title: title || `导入乐谱 ${importedSongs().length + 1}`, xml, source, createdAt: Date.now() };
     const { song, warnings } = addSong(record);
     try { await store.put(record); } catch (error) { console.warn(error); warnings.push('浏览器不允许保存数据，刷新页面后需要重新导入'); }
     selectSong(SONGS.indexOf(song));
@@ -634,13 +741,13 @@
         if (w.kind === 'low-resolution') return `${where}不够清晰，识别可能有较多错误，建议靠近重拍`;
         return null;
       }).filter(Boolean);
-      await finishImport(musicXml, ui.title.value.trim(), notes);
+      await finishImport(musicXml, ui.title.value.trim(), 'photo', notes);
       ui.title.value = '';
       job = null;
       clearPages();
     } catch (error) {
       if (job?.signal.aborted) say('已取消识别。', true);
-      else { console.error(error); say(FAILURES[error.kind] || `识别失败：${error.message}`, true); }
+      else { console.error(error); say(explain(error), true); }
       if (error.kind === 'memory' || error.kind === 'model') { reader?.close(); reader = null; }
     } finally {
       job = null;
@@ -658,7 +765,7 @@
   ui.xmlInput.addEventListener('change', async () => {
     const [file] = takeFiles(ui.xmlInput);
     if (!file) return;
-    try { await finishImport(await file.text(), file.name.replace(/\.(musicxml|xml)$/i, '').slice(0, 40)); }
+    try { await finishImport(await file.text(), file.name.replace(/\.(musicxml|xml)$/i, '').slice(0, 40), 'xml'); }
     catch (error) { say(`导入失败：${error.message}`, true); }
   });
   ui.start.addEventListener('click', start);
