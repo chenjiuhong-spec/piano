@@ -9,6 +9,9 @@
 (() => {
   'use strict';
 
+  // 取自 index.html 中的 ?v=，显示在导入窗口底部，便于确认浏览器用的是哪个版本
+  const VERSION = new URL(document.currentScript.src).searchParams.get('v') || '未知';
+
   /* ==========================================================================
    * 1. 自动指法：动态规划，按相邻手指的舒适跨度选择整体最省力的组合
    * ======================================================================== */
@@ -178,6 +181,7 @@
     const clefs = {};
     const shifts = []; // 8va / 8vb 的起止
     const openShifts = new Map();
+    const openClefs = new Map();
     const measures = [...part.children].filter(c => c.tagName === 'measure').map((measureEl, measureIdx) => {
       let cursor = 0;
       let last = 0;
@@ -200,6 +204,16 @@
           [...el.children].filter(c => c.tagName === 'clef').forEach(c => {
             const staff = c.getAttribute('number') || '1';
             clefs[staff] = clefs[staff] || text(c, 'sign');
+            // 高/低八度谱号同样可能是误识别，按一段移动八度处理，到下一个谱号为止
+            const at = { measure: measureIdx, on: cursor };
+            const running = openClefs.get(staff);
+            if (running) { running.to = at; openClefs.delete(staff); }
+            const octaves = num(c, 'clef-octave-change', 0);
+            if (octaves) {
+              const started = { staff, octaves, from: at, to: { measure: Infinity, on: 0 } };
+              shifts.push(started);
+              openClefs.set(staff, started);
+            }
           });
         } else if (el.tagName === 'backup') {
           cursor -= num(el, 'duration', 0) / divisions;
@@ -371,7 +385,7 @@
 
     const [top, bottom] = main.time;
     const warnings = [];
-    undone.forEach(([a, b]) => warnings.push(`第 ${a + 1}${b > a ? `–${b + 1}` : ''} 小节被误识别为移动八度（8va），已自动还原到谱面音高`));
+    undone.forEach(([a, b]) => warnings.push(`第 ${a + 1}${b > a ? `–${b + 1}` : ''} 小节的音高已自动校正，如有疑问可对照原谱`));
     if (suspects.length) warnings.push(`第 ${suspects.slice(0, 12).join('、')}${suspects.length > 12 ? ' 等' : ''} 小节的拍数与拍号不符，可能识别有误，请对照原谱`);
     if (parts.some(p => p.measures.some(m => m.repeats))) warnings.push('乐谱中有反复记号，播放时只按顺序弹一遍');
     if (skipped > 0) warnings.push('乐谱包含钢琴以外的声部，只导入了左右手');
@@ -566,11 +580,12 @@
         Uses homr (<a class="underline" href="https://github.com/liebharc/homr" target="_blank" rel="noopener">https://github.com/liebharc/homr</a>), licensed under AGPL-3.0 ·
         浏览器版 <a class="underline" href="https://github.com/claudiamatosa/homr-web/tree/e00a5db3bc922916e5633c63ad7560901eabbe20" target="_blank" rel="noopener">homr-web 源码</a> ·
         homr model weights by the homr contributors, CC BY-SA 4.0 ·
-        <a class="underline" href="vendor/homr-web/NOTICE.md" target="_blank">许可说明</a>
+        <a class="underline" href="vendor/homr-web/NOTICE.md" target="_blank">许可说明</a> · 程序版本 <span data-id="version"></span>
       </p>
     </div>`;
   document.body.appendChild(dialog);
   const ui = Object.fromEntries([...dialog.querySelectorAll('[data-id]')].map(el => [el.dataset.id, el]));
+  ui.version.textContent = VERSION;
   const toggle = (el, visible) => el.classList.toggle('hidden', !visible);
 
   let pages = []; // [{ file, url }]
@@ -724,7 +739,7 @@
     selectSong(SONGS.indexOf(song));
     updateLiveNoteBar(`已导入：${song.title}（共 ${song.measures.length} 小节），可以播放或开启麦克风跟谱`);
     renderLibrary();
-    say([`✅ 已导入“${song.title}”，共 ${song.measures.length} 小节。关闭本窗口即可播放或跟谱。`, ...notes, ...warnings].join('\n• '));
+    say([`✅ 导入成功：“${song.title}”，共 ${song.measures.length} 小节。关闭本窗口即可播放或跟谱。`, ...notes, ...warnings].join('\n• '));
   }
 
   async function start() {
