@@ -412,7 +412,7 @@
       throw new Error('识谱需要通过网址打开本页（如 GitHub Pages），直接双击 index.html 时无法使用。');
     }
     onEngineProgress = ({ step, done, total }) => {
-      if (step === 'pages') show(`正在识别：已完成 ${done} / ${total} 页`, done / total);
+      if (step === 'pages') show(done < total ? `正在识别第 ${done + 1} 页，共 ${total} 页…` : '识别完成，正在按页序合并…', done / total);
     };
     if (!reader) {
       show('正在加载识谱引擎…', 0);
@@ -435,7 +435,7 @@
       }
       signal.throwIfAborted();
     }
-    show(`正在识别：共 ${files.length} 个文件，每页可能需要几十秒…`, 0);
+    show(`正在识别第 1 页（共 ${files.length} 个文件），每页可能需要几十秒…`, 0);
     return reader.read(files, { signal });
   }
 
@@ -467,6 +467,7 @@
         <input type="file" data-id="shootInput" accept="image/*" capture="environment" class="hidden">
         <input type="file" data-id="xmlInput" accept=".musicxml,.xml" class="hidden">
       </div>
+      <p data-id="orderHint" class="hidden rounded-xl bg-amber-50 text-amber-900 px-3 py-2">请确认下面的页序与乐谱一致，识别会严格按“第 1 页、第 2 页…”的顺序进行。顺序不对时，用 ← → 调整。</p>
       <ol data-id="pages" class="grid grid-cols-2 sm:grid-cols-4 gap-3"></ol>
       <div data-id="ready" class="hidden flex flex-wrap items-center gap-2">
         <input type="text" data-id="title" maxlength="40" placeholder="曲名（可不填）" class="flex-1 min-w-[10rem] border border-slate-300 rounded-xl px-3 py-2">
@@ -526,8 +527,11 @@
       const item = document.createElement('li');
       item.className = 'border border-slate-200 rounded-xl p-2 space-y-1.5 text-center';
       const label = document.createElement('div');
-      label.className = 'text-xs font-semibold';
+      label.className = 'inline-block px-2 py-0.5 rounded-full bg-blue-700 text-white text-sm font-bold';
       label.textContent = `第 ${i + 1} 页`;
+      const fileName = document.createElement('div');
+      fileName.className = 'text-[11px] text-slate-500 truncate';
+      fileName.textContent = fileName.title = page.file.name;
       let preview;
       if (page.file.type === 'application/pdf') {
         preview = document.createElement('div');
@@ -546,15 +550,38 @@
         button('→', '后移一页', () => swap(i + 1), i === pages.length - 1 || Boolean(job)),
         button('✕', '移除这一页', () => { URL.revokeObjectURL(page.url); pages.splice(i, 1); renderPages(); }, Boolean(job))
       );
-      item.append(label, preview, tools);
+      item.append(label, preview, fileName, tools);
       return item;
     }));
     toggle(ui.ready, pages.length > 0 && !job);
+    toggle(ui.orderHint, pages.length > 1 && !job);
+  }
+
+  /**
+   * 一次多选时，系统给出的文件顺序不一定是页码顺序（Windows 常把最后点选的排在最前），需要重新排序：
+   *   1. 文件名只有编号不同（IMG_0001、第2页、scan (3)…）→ 按编号，10 排在 2 之后
+   *   2. 否则按拍摄/保存时间；时间也相同则保持原顺序
+   */
+  function inPageOrder(files) {
+    const numerals = '零一二三四五六七八九';
+    const chineseToNumber = t => {
+      if (!t.includes('十')) return [...t].map(ch => numerals.indexOf(ch)).join('');
+      const [tens, ones] = t.split('十');
+      return String((tens ? numerals.indexOf(tens) : 1) * 10 + (ones ? numerals.indexOf(ones) : 0));
+    };
+    const nameOf = file => file.name.replace(/\.[^.]+$/, '').toLowerCase()
+      .replace(/第([零一二三四五六七八九十]+)/g, (_, t) => `第${chineseToNumber(t)}`);
+    const pattern = file => nameOf(file).replace(/\s*\(\d+\)$/, '').replace(/\d+/g, '#');
+    const names = new Set(files.map(nameOf));
+    if (names.size === files.length && new Set(files.map(pattern)).size === 1) {
+      return [...files].sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'en', { numeric: true }));
+    }
+    return [...files].sort((a, b) => a.lastModified - b.lastModified);
   }
 
   function addPages(files) {
     if (!files.length) return;
-    pages.push(...files.map(file => ({ file, url: URL.createObjectURL(file) })));
+    pages.push(...inPageOrder(files).map(file => ({ file, url: URL.createObjectURL(file) })));
     say('');
     renderPages();
   }
