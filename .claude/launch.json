@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "piano", "runtimeExecutable": "python", "runtimeArgs": ["-X", "utf8", "serve.py"], "port": 8767, "url": "http://127.0.0.1:8767" }
+  ]
+}
