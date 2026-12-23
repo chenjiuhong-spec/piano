@@ -176,7 +176,7 @@
         </div>
         <div>
           <div class="flex items-center gap-2">
-            <h1 class="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">钢琴五线谱练习器</h1>
+            <h1 class="text-lg sm:text-xl font-bold text-slate-900 tracking-tight xl:whitespace-nowrap">钢琴五线谱练习器</h1>
           </div>
         </div>
 
@@ -194,8 +194,11 @@
       </div>
 
       <!-- 曲目选择标签 -->
-      <div class="flex flex-wrap items-center gap-1.5" id="songSelector">
-        <!-- 由 JS 动态渲染当前曲目标签 -->
+      <div class="flex items-center gap-1.5 min-w-0">
+        <div class="flex items-center gap-1.5 min-w-0 overflow-x-auto whitespace-nowrap" style="scrollbar-width: thin" id="songSelector">
+          <!-- 由 JS 动态渲染当前曲目标签 -->
+        </div>
+        <button id="btnImportSheet" type="button" class="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold shadow-sm transition">📷 导入乐谱</button>
       </div>
     </div>
   </header>
@@ -351,7 +354,7 @@
     <section class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 no-print sticky bottom-2 z-20">
       <div class="flex items-center justify-between mb-2">
         <div class="flex items-center gap-2">
-          <span class="text-xs sm:text-sm font-bold text-slate-800">🎹 钢琴键位实时对照（C3 – C6 三个八度）</span>
+          <span class="text-xs sm:text-sm font-bold text-slate-800">🎹 钢琴键位实时对照（<span id="keyboardRangeLabel">C3 – C6 三个八度</span>）</span>
           <span class="text-xs text-slate-500 hidden md:inline">橙色 = 右手琴键 · 蓝色 = 左手琴键 · 点击任意黑白键可直接试音</span>
         </div>
         <span class="text-xs font-semibold px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-800">中央 C = C4</span>
@@ -414,6 +417,21 @@
         solfege,
         labelFull: `${displayPitch} (${solfege})`
       };
+    }
+
+    /** 将任意写法的音名（如 Bb4、E#4）统一为键盘与麦克风使用的升号写法（A#4、F4） */
+    const SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    function midiToPitch(midi) {
+      return `${SHARP_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`;
+    }
+    function toKeyPitch(pitchStr) {
+      const parsed = parsePitch(pitchStr);
+      return parsed ? midiToPitch(parsed.midi) : pitchStr;
+    }
+
+    /** 每拍推进的步数：内置曲目为 2（半拍），导入的乐谱按其最短时值决定 */
+    function stepsPerBeat(song) {
+      return song.stepsPerBeat || 2;
     }
 
     /**
@@ -1084,26 +1102,30 @@
       song.measures.forEach((m, mIdx) => {
         const measureEvents = [];
         // 收集右手事件
+        // 连音线延续的音不需要重弹（仅导入的乐谱带有 tied）
+        const struck = ev => ev.tied ? ev.pitches.filter(p => !ev.tied.includes(p)) : ev.pitches;
         (m.rh || []).forEach((ev, idx) => {
+          if (struck(ev).length === 0) return;
           measureEvents.push({
             hand: 'rh',
             measureIdx: mIdx,
             beat: ev.beat,
             globalBeat: mIdx * beatsPerMeasure + ev.beat,
-            pitches: ev.pitches,
+            pitches: struck(ev),
             domId: `note-m${mIdx}-rh-${idx}`
           });
         });
         // 当右手没有音符的拍点（例如第3小节第0~1拍左手 A2-E3-A3 接力琶音），自动纳入左手单音，实现完整无缝跟谱！
         (m.lh || []).forEach((ev, idx) => {
-          const rhHasSimultaneous = (m.rh || []).some(rEv => Math.abs(rEv.beat - ev.beat) < 0.05);
+          if (struck(ev).length === 0) return;
+          const rhHasSimultaneous = (m.rh || []).some(rEv => Math.abs(rEv.beat - ev.beat) < 0.05 && struck(rEv).length > 0);
           if (!rhHasSimultaneous) {
             measureEvents.push({
               hand: 'lh',
               measureIdx: mIdx,
               beat: ev.beat,
               globalBeat: mIdx * beatsPerMeasure + ev.beat,
-              pitches: ev.pitches,
+              pitches: struck(ev),
               domId: `note-m${mIdx}-lh-${idx}`
             });
           }
@@ -1225,7 +1247,7 @@
         const idx = state.cursorIndex + offset;
         if (idx >= state.followSequence.length) break;
         const item = state.followSequence[idx];
-        if (item.pitches.includes(detectedPitch)) {
+        if (item.pitches.some(p => toKeyPitch(p) === toKeyPitch(detectedPitch))) {
           matchedOffset = offset;
           break;
         }
@@ -1244,7 +1266,7 @@
         state.cursorIndex = matchedIdx + 1;
         if (state.cursorIndex >= state.followSequence.length) {
           renderFollowCursorVisual(matchedItem.domId);
-          updateLiveNoteBar(`🎉 太棒了！已完成《致爱丽丝》全曲 24 小节跟谱演奏！游标已自动回到开头`);
+          updateLiveNoteBar(`🎉 太棒了！已完成${SONGS[state.currentSongIndex].title}全曲 ${SONGS[state.currentSongIndex].measures.length} 小节跟谱演奏！游标已自动回到开头`);
           state.cursorIndex = 0;
           setTimeout(() => renderFollowCursorVisual(), 900);
           return;
@@ -1306,6 +1328,9 @@
 
       const CLEF_AREA_WIDTH = 106;
       const RIGHT_MARGIN = 18;
+      // 导入的乐谱音域可能更宽，按需在上下留出空间（内置曲目为 0）
+      const PAD_TOP = song.padTop || 0;
+      const PAD_BOTTOM = song.padBottom || 0;
       const USABLE_WIDTH = SVG_WIDTH - CLEF_AREA_WIDTH - RIGHT_MARGIN;
 
       function getNoteY(diatonicStep, clef) {
@@ -1327,7 +1352,7 @@
 
         const svgNS = 'http://www.w3.org/2000/svg';
         const svg = document.createElementNS(svgNS, 'svg');
-        svg.setAttribute('viewBox', `0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`);
+        svg.setAttribute('viewBox', `0 ${-PAD_TOP} ${SVG_WIDTH} ${SVG_HEIGHT + PAD_TOP + PAD_BOTTOM}`);
         svg.setAttribute('class', 'w-full min-w-[660px] h-auto select-none');
 
         // 1. 大谱表花括弧与连接竖线
@@ -1474,6 +1499,8 @@
 
             const beatSlotWidth = (measureWidth - 32) / beatsPerMeasure;
             const renderedMeta = [];
+            // 导入的乐谱：先算好连杠分组，使同组音符的符干方向与杠位一致
+            const beamGroups = song.imported ? computeBeamGroups(events, clef, song.beamUnit || 1, getNoteY) : null;
 
             events.forEach((ev, evIdx) => {
               const parsedList = ev.pitches.map(parsePitch).filter(Boolean);
@@ -1565,9 +1592,9 @@
               });
 
               // 2) 绘制临时升降号 (# / b) 与所有符头 (支持双音和弦)
-              const isHollow = ev.dur >= 2;
-              const isWhole = ev.dur >= 4;
-              const isDotted = ev.dur === 1.5 || ev.dur === 3;
+              const isHollow = ev.type ? ['half', 'whole', 'breve'].includes(ev.type) : ev.dur >= 2;
+              const isWhole = ev.type ? ['whole', 'breve'].includes(ev.type) : ev.dur >= 4;
+              const isDotted = ev.type ? ev.dots > 0 : ev.dur === 1.5 || ev.dur === 3;
 
               parsedList.forEach((parsed, pIdx) => {
                 const cy = yList[pIdx];
@@ -1610,14 +1637,25 @@
                   dot.setAttribute('class', 'note-head');
                   g.appendChild(dot);
                 }
+
+                // 连音线延续：在符头左侧画一小段弧线
+                if (ev.tied && ev.tied.includes(parsed.pitch)) {
+                  const tie = document.createElementNS(svgNS, 'path');
+                  tie.setAttribute('d', `M ${cx - 25} ${cy + 6} Q ${cx - 16} ${cy + 12}, ${cx - 7} ${cy + 6}`);
+                  tie.setAttribute('fill', 'none');
+                  tie.setAttribute('stroke', '#334155');
+                  tie.setAttribute('stroke-width', '1.4');
+                  g.appendChild(tie);
+                }
               });
 
               // 3) 符干 (Stem)
               const middleStep = clef === 'treble' ? 34 : 22;
-              const stemUp = avgStep < middleStep;
+              const beamGroup = beamGroups ? beamGroups.get(evIdx) : null;
+              const stemUp = beamGroup ? beamGroup.stemUp : avgStep < middleStep;
               let stemX = cx;
               let stemY1 = cy = stemUp ? maxY : minY;
-              let stemY2 = stemUp ? minY - 29 : maxY + 29;
+              let stemY2 = beamGroup ? beamGroup.beamY : stemUp ? minY - 29 : maxY + 29;
 
               if (!isWhole) {
                 stemX = stemUp ? cx + 5.7 : cx - 5.7;
@@ -1632,13 +1670,18 @@
                 g.appendChild(stem);
               }
 
+              // 导入的乐谱：指法与音名避开符干、横杠和连音数字
+              const tupletRoom = ev.tuplet ? 11 : 0;
+              const tipAbove = song.imported && stemUp && !isWhole ? stemY2 - 5 - tupletRoom : Infinity;
+              const tipBelow = song.imported && !stemUp && !isWhole ? stemY2 + tupletRoom : -Infinity;
+
               // 4) 指法标记 (支持单音 "5" 或双音 "1/5")
               if (state.showFingering && ev.finger) {
                 const fText = document.createElementNS(svgNS, 'text');
                 fText.setAttribute('x', cx);
                 const fingerY = handType === 'rh'
-                  ? Math.min(minY - 12, TREBLE_TOP_Y - 12)
-                  : Math.max(maxY + 21, BASS_BOTTOM_Y + 20);
+                  ? Math.min(minY - 12, TREBLE_TOP_Y - 12, tipAbove)
+                  : Math.max(maxY + 21, BASS_BOTTOM_Y + 20, tipBelow + 12);
                 fText.setAttribute('y', fingerY);
                 fText.setAttribute('text-anchor', 'middle');
                 fText.setAttribute('font-size', '10.5');
@@ -1653,8 +1696,8 @@
                 const nText = document.createElementNS(svgNS, 'text');
                 nText.setAttribute('x', cx);
                 const labelY = handType === 'rh'
-                  ? TREBLE_BOTTOM_Y + 23
-                  : BASS_BOTTOM_Y + (state.showFingering ? 34 : 21);
+                  ? Math.max(TREBLE_BOTTOM_Y + 23, song.imported ? maxY + 23 : 0, tipBelow + 12)
+                  : Math.max(BASS_BOTTOM_Y + (state.showFingering ? 34 : 21), song.imported ? maxY + (state.showFingering ? 35 : 22) : 0, tipBelow + (state.showFingering ? 26 : 12));
                 nText.setAttribute('y', labelY);
                 nText.setAttribute('text-anchor', 'middle');
                 nText.setAttribute('font-size', parsedList.length > 1 ? '9.5' : '10');
@@ -1682,9 +1725,10 @@
                 stemX,
                 stemY2,
                 stemUp,
-                isEighth: ev.dur === 0.5
+                isEighth: !ev.type && ev.dur === 0.5
               });
             });
+            if (beamGroups) drawImportedBeams(svg, renderedMeta, beamGroups, events);
 
             // 6) 八分音符自动连杠 (Beaming) 或单独符尾绘制
             for (let i = 0; i < renderedMeta.length; i++) {
@@ -1733,6 +1777,76 @@
       renderFollowCursorVisual();
     }
 
+    const FLAG_COUNT = { eighth: 1, '16th': 2, '32nd': 3, '64th': 4 };
+
+    /** 将同一拍内相邻的短音符分为一组，返回 事件序号 → { first, members, stemUp, beamY } */
+    function computeBeamGroups(events, clef, beamUnit, getNoteY) {
+      const groups = new Map();
+      let current = [];
+      const close = () => {
+        if (current.length > 1) {
+          const steps = current.flatMap(i => events[i].pitches.map(p => parsePitch(p).diatonicStep));
+          const stemUp = steps.reduce((a, b) => a + b, 0) / steps.length < (clef === 'treble' ? 34 : 22);
+          const ys = steps.map(st => getNoteY(st, clef));
+          const group = { first: current[0], members: current, stemUp, beamY: stemUp ? Math.min(...ys) - 29 : Math.max(...ys) + 29 };
+          current.forEach(i => groups.set(i, group));
+        }
+        current = [];
+      };
+      events.forEach((ev, i) => {
+        if (!FLAG_COUNT[ev.type]) return close();
+        const prev = current.length ? events[current[current.length - 1]] : null;
+        const sameUnit = prev && Math.floor(prev.beat / beamUnit + 1e-6) === Math.floor(ev.beat / beamUnit + 1e-6);
+        if (prev && (!sameUnit || Math.abs(prev.beat + prev.dur - ev.beat) > 0.02)) close();
+        current.push(i);
+      });
+      close();
+      return groups;
+    }
+
+    /** 绘制导入乐谱的横杠、符尾与三连音数字（支持十六分等更短时值） */
+    function drawImportedBeams(svg, metas, groups, events) {
+      const svgNS = 'http://www.w3.org/2000/svg';
+      const add = (tag, attrs, text) => {
+        const el = document.createElementNS(svgNS, tag);
+        Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+        if (text) el.textContent = text;
+        svg.appendChild(el);
+      };
+      const beam = (x1, x2, y) => add('line', { x1, y1: y, x2, y2: y, stroke: '#0f172a', 'stroke-width': 3.2 });
+      const number = (x, y, text) => add('text', { x, y, 'text-anchor': 'middle', 'font-size': 10, 'font-style': 'italic', 'font-weight': 700, fill: '#475569' }, text);
+      const metaOf = new Map(metas.map(m => [events.indexOf(m.ev), m]));
+
+      metaOf.forEach((meta, i) => {
+        const flags = FLAG_COUNT[meta.ev.type] || 0;
+        const inward = meta.stemUp ? 5 : -5;
+        const group = groups.get(i);
+        if (!group) {
+          for (let k = 0; k < flags; k++) {
+            const y = meta.stemY2 + k * inward;
+            const d = meta.stemUp ? 1 : -1;
+            add('path', { d: `M ${meta.stemX} ${y} Q ${meta.stemX + 9} ${y + 6 * d}, ${meta.stemX + 7} ${y + 16 * d}`, fill: 'none', stroke: '#0f172a', 'stroke-width': 1.8, 'stroke-linecap': 'round' });
+          }
+          if (meta.ev.tuplet) number(meta.cx, meta.stemY2 + (meta.stemUp ? -4 : 11), meta.ev.tuplet);
+          return;
+        }
+        if (group.first !== i) return;
+        const members = group.members.map(j => metaOf.get(j)).filter(Boolean);
+        members.forEach((m, n) => {
+          const next = members[n + 1];
+          const prev = members[n - 1];
+          const count = FLAG_COUNT[m.ev.type];
+          for (let k = 0; k < count; k++) {
+            const y = group.beamY + k * inward;
+            if (next && FLAG_COUNT[next.ev.type] > k) beam(m.stemX, next.stemX, y);
+            else if (!(prev && FLAG_COUNT[prev.ev.type] > k)) beam(prev ? m.stemX - 7 : m.stemX, prev ? m.stemX : m.stemX + 7, y);
+          }
+        });
+        const tuplet = members.find(m => m.ev.tuplet);
+        if (tuplet) number((members[0].stemX + members[members.length - 1].stemX) / 2, group.beamY + (group.stemUp ? -5 : 12), tuplet.ev.tuplet);
+      });
+    }
+
     /**
      * ============================================================================
      * 6. 虚拟钢琴键盘渲染 (C3 ~ C6 三个完整八度，覆盖进阶高音旋律)
@@ -1742,29 +1856,19 @@
       const kb = document.getElementById('pianoKeyboard');
       kb.innerHTML = '';
 
-      const whiteNotes = [
-        'C3', 'D3', 'E3', 'F3', 'G3', 'A3', 'B3',
-        'C4', 'D4', 'E4', 'F4', 'G4', 'A4', 'B4',
-        'C5', 'D5', 'E5', 'F5', 'G5', 'A5', 'B5',
-        'C6'
-      ];
-      const blackKeys = [
-        { pitch: 'C#3', afterWhiteIdx: 0 },
-        { pitch: 'D#3', afterWhiteIdx: 1 },
-        { pitch: 'F#3', afterWhiteIdx: 3 },
-        { pitch: 'G#3', afterWhiteIdx: 4 },
-        { pitch: 'A#3', afterWhiteIdx: 5 },
-        { pitch: 'C#4', afterWhiteIdx: 7 },
-        { pitch: 'D#4', afterWhiteIdx: 8 },
-        { pitch: 'F#4', afterWhiteIdx: 10 },
-        { pitch: 'G#4', afterWhiteIdx: 11 },
-        { pitch: 'A#4', afterWhiteIdx: 12 },
-        { pitch: 'C#5', afterWhiteIdx: 14 },
-        { pitch: 'D#5', afterWhiteIdx: 15 },
-        { pitch: 'F#5', afterWhiteIdx: 17 },
-        { pitch: 'G#5', afterWhiteIdx: 18 },
-        { pitch: 'A#5', afterWhiteIdx: 19 }
-      ];
+      // 默认 C3 ~ C6；导入的乐谱超出此范围时自动加宽
+      const [lowMidi, highMidi] = SONGS[state.currentSongIndex].keyRange || [48, 84];
+      const whiteNotes = [];
+      const blackKeys = [];
+      for (let midi = lowMidi; midi <= highMidi; midi++) {
+        const pitch = midiToPitch(midi);
+        if (pitch.includes('#')) blackKeys.push({ pitch, afterWhiteIdx: whiteNotes.length - 1 });
+        else whiteNotes.push(pitch);
+      }
+      kb.style.minWidth = whiteNotes.length > 22 ? `${whiteNotes.length * 28}px` : '';
+      document.getElementById('keyboardRangeLabel').textContent = whiteNotes.length === 22
+        ? 'C3 – C6 三个八度'
+        : `${whiteNotes[0]} – ${whiteNotes[whiteNotes.length - 1]}`;
 
       const whiteWidthPct = 100 / whiteNotes.length;
 
@@ -1836,7 +1940,7 @@
     }
 
     function highlightPianoKey(pitch, hand) {
-      const keyEl = document.querySelector(`.piano-key[data-key-pitch="${pitch}"]`);
+      const keyEl = document.querySelector(`.piano-key[data-key-pitch="${toKeyPitch(pitch)}"]`);
       if (!keyEl) return;
       keyEl.style.backgroundColor = hand === 'rh' ? '#fdba74' : '#7dd3fc';
     }
@@ -1881,7 +1985,7 @@
         state.timerId = null;
       }
       state.isPlaying = false;
-      state.currentHalfBeat = clampedIdx * song.beatsPerMeasure * 2;
+      state.currentHalfBeat = clampedIdx * song.beatsPerMeasure * stepsPerBeat(song);
       document.getElementById('startMeasureSelect').value = String(clampedIdx + 1);
       document.getElementById('liveMeasureBadge').textContent = `第 ${clampedIdx + 1} / ${song.measures.length} 小节`;
 
@@ -1906,7 +2010,13 @@
     function stepPlayback() {
       const song = SONGS[state.currentSongIndex];
       const beatsPerMeasure = song.beatsPerMeasure;
-      const halfBeatsPerMeasure = beatsPerMeasure * 2;
+      const halfBeatsPerMeasure = beatsPerMeasure * stepsPerBeat(song);
+
+      // 导入的乐谱可能有不足拍的小节（如变拍号），播完实际内容即进入下一小节
+      const posMeasure = song.measures[Math.floor(state.currentHalfBeat / halfBeatsPerMeasure)];
+      if (posMeasure && posMeasure.len && (state.currentHalfBeat % halfBeatsPerMeasure) / stepsPerBeat(song) > posMeasure.len - 0.001) {
+        state.currentHalfBeat = (Math.floor(state.currentHalfBeat / halfBeatsPerMeasure) + 1) * halfBeatsPerMeasure;
+      }
 
       // 计算有效起止边界（支持 A-B 区间循环）
       const startMeasureIdx = state.loopEnabled ? Math.min(state.loopStartMeasure, state.loopEndMeasure) - 1 : 0;
@@ -1923,14 +2033,20 @@
           state.currentHalfBeat = startHalfBeat;
         } else {
           stopPlayback(true);
-          updateLiveNoteBar('全曲 24 小节演奏完成！您可以点击任意小节分段重练，或开启 A-B 循环攻克难点。');
+          updateLiveNoteBar(`全曲 ${song.measures.length} 小节演奏完成！您可以点击任意小节分段重练，或开启 A-B 循环攻克难点。`);
           return;
         }
       }
 
-      const currentBeat = state.currentHalfBeat * 0.5;
-      const measureIdx = Math.floor(currentBeat / beatsPerMeasure);
-      const beatInMeasure = Number((currentBeat % beatsPerMeasure).toFixed(2));
+      // 细分步进中没有任何音符起止或整拍的位置，无需刷新画面
+      if (song.activeSteps && !song.activeSteps.has(state.currentHalfBeat)) {
+        state.currentHalfBeat++;
+        return;
+      }
+
+      const currentBeat = state.currentHalfBeat / stepsPerBeat(song);
+      const measureIdx = Math.floor(state.currentHalfBeat / halfBeatsPerMeasure);
+      const beatInMeasure = Number(((state.currentHalfBeat % halfBeatsPerMeasure) / stepsPerBeat(song)).toFixed(2));
       const measure = song.measures[measureIdx];
       const beatDurationSec = 60 / state.tempo;
 
@@ -1961,16 +2077,18 @@
       // 1) 触发当前时刻开始的音符或和弦发声
       if (state.handMode === 'both' || state.handMode === 'rh') {
         measure.rh.filter(ev => Math.abs(ev.beat - beatInMeasure) < 0.01).forEach(ev => {
-          ev.pitches.forEach(p => {
-            synth.playNote(p, ev.dur * beatDurationSec * 0.96, 0.84);
+          ev.pitches.forEach((p, i) => {
+            if (ev.tied && ev.tied.includes(p)) return;
+            synth.playNote(p, (ev.durs ? ev.durs[i] : ev.dur) * beatDurationSec * 0.96, 0.84);
           });
         });
       }
 
       if (state.handMode === 'both' || state.handMode === 'lh') {
         measure.lh.filter(ev => Math.abs(ev.beat - beatInMeasure) < 0.01).forEach(ev => {
-          ev.pitches.forEach(p => {
-            synth.playNote(p, ev.dur * beatDurationSec * 0.96, 0.62);
+          ev.pitches.forEach((p, i) => {
+            if (ev.tied && ev.tied.includes(p)) return;
+            synth.playNote(p, (ev.durs ? ev.durs[i] : ev.dur) * beatDurationSec * 0.96, 0.62);
           });
         });
       }
@@ -2036,7 +2154,7 @@
       updatePlayButtonUI();
 
       stepPlayback();
-      const halfBeatIntervalMs = (60 / state.tempo) * 500;
+      const halfBeatIntervalMs = (60 / state.tempo) * 1000 / stepsPerBeat(SONGS[state.currentSongIndex]);
       state.timerId = setInterval(stepPlayback, halfBeatIntervalMs);
     }
 
@@ -2059,7 +2177,7 @@
       if (resetToLoopOrStart) {
         const song = SONGS[state.currentSongIndex];
         const startM = state.loopEnabled ? Math.min(state.loopStartMeasure, state.loopEndMeasure) - 1 : 0;
-        state.currentHalfBeat = startM * song.beatsPerMeasure * 2;
+        state.currentHalfBeat = startM * song.beatsPerMeasure * stepsPerBeat(song);
         document.getElementById('startMeasureSelect').value = String(startM + 1);
         document.getElementById('liveMeasureBadge').textContent = `第 ${startM + 1} / ${song.measures.length} 小节`;
       }
@@ -2095,7 +2213,7 @@
       document.getElementById('tempoValue').textContent = `${clamped} BPM`;
       if (state.isPlaying) {
         clearInterval(state.timerId);
-        state.timerId = setInterval(stepPlayback, (60 / state.tempo) * 500);
+        state.timerId = setInterval(stepPlayback, (60 / state.tempo) * 1000 / stepsPerBeat(SONGS[state.currentSongIndex]));
       }
     }
 
@@ -2137,7 +2255,7 @@
     function stepMeasure(delta) {
       const song = SONGS[state.currentSongIndex];
       const beatsPerMeasure = song.beatsPerMeasure;
-      const currentBeat = state.currentHalfBeat * 0.5;
+      const currentBeat = state.currentHalfBeat / stepsPerBeat(song);
       const currentMeasureIdx = Math.floor(currentBeat / beatsPerMeasure);
       const targetIdx = Math.max(0, Math.min(song.measures.length - 1, currentMeasureIdx + delta));
       jumpToMeasure(targetIdx, state.isPlaying);
@@ -2226,6 +2344,22 @@
       updateBeatDots(-1, song.beatsPerMeasure);
     }
 
+    function selectSong(idx) {
+      const song = SONGS[idx];
+      stopPlayback(true);
+      state.currentSongIndex = idx;
+      state.currentHalfBeat = 0;
+      state.cursorIndex = 0;
+      state.tempo = song.defaultTempo;
+      document.getElementById('tempoSlider').value = state.tempo;
+      document.getElementById('tempoValue').textContent = `${state.tempo} BPM`;
+      populateMeasureSelectors();
+      renderSongSelector();
+      renderSheetMusic();
+      renderPianoKeyboard();
+      updatePlayButtonUI();
+    }
+
     function renderSongSelector() {
       const container = document.getElementById('songSelector');
       container.innerHTML = '';
@@ -2240,14 +2374,7 @@
         btn.textContent = song.title;
 
         btn.addEventListener('click', () => {
-          stopPlayback(true);
-          state.currentSongIndex = idx;
-          state.tempo = song.defaultTempo;
-          document.getElementById('tempoSlider').value = state.tempo;
-          document.getElementById('tempoValue').textContent = `${state.tempo} BPM`;
-          populateMeasureSelectors();
-          renderSongSelector();
-          renderSheetMusic();
+          selectSong(idx);
           updateLiveNoteBar(`已切换曲目：${song.title}（共 ${song.measures.length} 小节）· 点击任意音符或小节开始练习`);
         });
 
@@ -2401,5 +2528,7 @@
 
     window.addEventListener('DOMContentLoaded', initApp);
   </script>
+  <!-- 拍照导入乐谱：识谱、音名与指法生成、本机保存 -->
+  <script src="sheet-import.js"></script>
 </body>
 </html>
